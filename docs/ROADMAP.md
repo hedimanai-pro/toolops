@@ -1,6 +1,6 @@
 # Feuille de route
 
-Résumé : adoption du référentiel, puis une version corrective unique, la 1.1.0.
+Résumé : référentiel adopté ; version corrective 1.1.0 réalisée. Aucune autre fonctionnalité planifiée.
 
 Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections).
 
@@ -15,4 +15,4 @@ Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (r�
 
 | Ordre | ID | Fonctionnalité | Objectif | Dépend de | Risque | MoSCoW | Statut |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | F-001 | Fiabilisation 1.1.0 | O1, O2 | — | Élevé | Must | En cours |
+| 1 | F-001 | Fiabilisation 1.1.0 | O1, O2 | — | Élevé | Must | Terminée |

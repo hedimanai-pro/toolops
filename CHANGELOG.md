@@ -5,7 +5,7 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
-## [1.1.0] — Unreleased
+## [1.1.0] — 2026-12-22
 
 Upgrading is recommended for every user: this version fixes two data exposure issues. Cache keys change, so existing caches start empty.
 

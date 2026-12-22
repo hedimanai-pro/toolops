@@ -1,6 +1,6 @@
 # F-001 — Fiabilisation 1.1.0
 
-Statut : En cours
+Statut : Terminée
 
 Résumé : corrige en une seule livraison les défauts constatés sur la 1.0.0 (commit 24feb4a), sans changer le style du code.
 
