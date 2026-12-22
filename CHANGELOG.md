@@ -5,7 +5,9 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
-## [Unreleased]
+## [1.1.1] — 2026-12-23
+
+Documentation release: the code behaves as in 1.1.0. When upgrading from 1.0.0, read the 1.1.0 notes below.
 
 ### Fixed
 

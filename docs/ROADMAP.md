@@ -1,6 +1,6 @@
 # Feuille de route
 
-Résumé : référentiel adopté ; version corrective 1.1.0 réalisée. Aucune autre fonctionnalité planifiée.
+Résumé : référentiel adopté ; versions correctives 1.1.0 et 1.1.1 réalisées. Aucune autre fonctionnalité planifiée.
 
 Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections), `features/F-002-documentation.md` (correctif de documentation).
 

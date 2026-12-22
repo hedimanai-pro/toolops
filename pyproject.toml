@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "toolops"
-version = "1.1.0"
+version = "1.1.1"
 description = "The Industrial-Grade Resilience & Efficiency Layer for AI Agent Tools"
 readme = "README.md"
 license = {text = "Apache-2.0"}
