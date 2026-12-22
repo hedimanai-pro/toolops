@@ -121,5 +121,5 @@ Ordre du pipeline corrigé : Fallback, Logging, Cache, CircuitBreaker, Retry, Co
 | Date | Type | Description | Validé par |
 | --- | --- | --- | --- |
 | 2026-12-22 | Création | Fiche initiale | Hedi Manai |
-| 2026-12-22 | Changement | AC25 ajouté : défaut découvert dans les lignes corrigées pour AC4 | En attente |
-| 2026-12-22 | Changement | `test_stale_if_error_returns_last_good_value` lit la clé par `__toolops__` : conséquence d'AC3 (CHG-08) | En attente |
+| 2026-12-22 | Changement | AC25 ajouté : défaut découvert dans les lignes corrigées pour AC4 | Hedi Manai |
+| 2026-12-22 | Changement | `test_stale_if_error_returns_last_good_value` lit la clé par `__toolops__` : conséquence d'AC3 (CHG-08) | Hedi Manai |
