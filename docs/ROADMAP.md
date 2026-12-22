@@ -1,8 +1,8 @@
 # Feuille de route
 
-Résumé : référentiel adopté ; versions correctives 1.1.0 et 1.1.1 réalisées. Aucune autre fonctionnalité planifiée.
+Résumé : référentiel adopté ; versions correctives 1.1.0 et 1.1.1 réalisées. F-003 et F-004 proposées, à valider.
 
-Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections), `features/F-002-documentation.md` (correctif de documentation).
+Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections), `features/F-002-documentation.md` (correctif de documentation), `features/F-003-cache-isolation.md` (correctif 1.2.0), `features/F-004-light-install.md` (version 2.0).
 
 ## Validations humaines (CYC-04)
 
@@ -17,3 +17,5 @@ Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (r�
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | F-001 | Fiabilisation 1.1.0 | O1, O2 | — | Élevé | Must | Terminée |
 | 2 | F-002 | Correctif : documentation exacte | O1 | F-001 | Faible | Should | Terminée |
+| 3 | F-003 | Correctif : isolation des caches et outils synchrones (1.2.0) | O1, O2 | F-002 | Élevé | Must | Proposée |
+| 4 | F-004 | Installation légère (2.0.0) | O1 | F-003 | Moyen | Should | Proposée |
