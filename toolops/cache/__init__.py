@@ -5,7 +5,7 @@ Description: Initialization for ToolOps cache package. Exposes all cache backend
 
 Last_updated: 2026-12-22
 
-Updated_by: Antigravity
+Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
 LinkedIn: https://www.linkedin.com/in/hedimanai
 

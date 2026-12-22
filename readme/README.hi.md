@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 बेंचमार्क और प्रभाव
-- सिमेंटिक कैशिंग (Semantic Caching) के माध्यम से **LLM कॉल्स में 90% की कमी**।
+- सिमेंटिक कैशिंग (Semantic Caching) के माध्यम से **कम LLM कॉल्स**: समान अर्थ वाले प्रश्न कैश किए गए उत्तर का पुनः उपयोग करते हैं।
 - प्रति टूल निष्पादन पर **<5ms ओवरहेड**।
 - आपके कोर बिज़नेस लॉजिक में **0 कोड बदलाव**।
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 हर एजेंट डेवलपर डेमो (demo) से प्रोडक्शन (production) में जाते समय एक दीवार से टकराता है। यहां बताया गया है कि ToolOps मानक विकल्पों की तुलना में कैसा प्रदर्शन करता है:
 
-| विशेषता | मानक `@lru_cache` | फ्रेमवर्क-नेटिव | 🚀 ToolOps v1.0.0 |
+| विशेषता | मानक `@lru_cache` | फ्रेमवर्क-नेटिव | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **नेटिव Async / `await` सपोर्ट** | ❌ | ✅ | ✅ नेटिव |
 | **सिमेंटिक (अर्थ-आधारित) कैश** | ❌ | ⚠️ बेसिक | ✅ एडवांस्ड एम्बेडिंग |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. आर्किटेक्चर और सुरक्षा (v1.0.0)
+### 3. आर्किटेक्चर और सुरक्षा
 
-ToolOps v1.0.0 एक एंटरप्राइज़-ग्रेड आर्किटेक्चर पेश करता है:
+ToolOps एक एंटरप्राइज़-ग्रेड आर्किटेक्चर पेश करता है:
 
 - **मिडलवेयर पाइपलाइन**: मोनोलिथिक डेकोरेटर को एक कंपोज़ेबल पाइपलाइन (`लॉगिंग`, `कैश`, `सर्किटब्रेकर`, `रीट्राई`, `कोलिसिंग`, `फॉलबैक`) में रिफ़ैक्टर किया गया है।
-- **SHA-256 कैश की (Key) हैशिंग**: सभी कैश कुंजियों (keys) को सख्ती से हैश किया जाता है। कैश स्टोर में कोई भी संवेदनशील डेटा (टोकन, PII) उजागर नहीं होता है।
+- **SHA-256 कैश की (Key) हैशिंग**: स्थायी कैश की कुंजियाँ हैश की जाती हैं और कोई आर्गुमेंट (टोकन, PII) उजागर नहीं करतीं। टूल के परिणाम बिना एन्क्रिप्शन के संग्रहीत होते हैं, और `SemanticCache` प्रश्न का टेक्स्ट मेमोरी में रखता है।
 - **स्वचालित पैरामीटर मास्किंग**: संवेदनशील कीवर्ड (`token`, `password`, `secret`, आदि) वाले टूल आर्गुमेंट्स स्वचालित रूप से संरचित लॉग (structured logs) में `***MASKED***` के रूप में मास्क किए जाते हैं।
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "शोध डेटा को फेच (fetch) और कैश (cache) करता है।"
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOps आपके कैश इंफ्रास्ट्रक्चर क
 
 ```bash
 # सभी पंजीकृत (registered) बैकएंड्स के स्वास्थ्य (health) की जाँच करें
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # किसी ऐप के लिए लाइव कैश आँकड़े देखें
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # किसी विशिष्ट बैकएंड का कैश साफ़ करें
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---

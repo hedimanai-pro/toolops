@@ -36,7 +36,7 @@ Include in your report:
 ## Security Best Practices for Users
 
 1. **Keep ToolOps updated.** Security fixes are released in patch versions.
-2. **Use SHA-256 hashed cache keys.** Sensitive data should never appear in plaintext cache keys. ToolOps v0.2.0+ hashes all cache keys automatically.
+2. **Use SHA-256 hashed cache keys.** Sensitive data should never appear in plaintext cache keys. ToolOps v0.2.0+ hashes the keys of persistent caches automatically. Tool results are stored unencrypted: protect access to the cache store.
 3. **Protect your PostgreSQL connection strings.** Never commit credentials to version control. Use environment variables.
 4. **Validate inputs.** ToolOps decorators do not sanitize tool function inputs — that remains the responsibility of your tool implementation.
 5. **Enable circuit breakers** for external API calls to prevent cascading failures.
@@ -44,7 +44,7 @@ Include in your report:
 ## Known Security Considerations
 
 - **Cache key leakage (pre-v0.2.0):** Cache keys were generated from plaintext argument serialization. In v0.2.0, all cache keys are SHA-256 hashed.
-- **Log parameter exposure (pre-v0.2.0):** Tool arguments were logged in plaintext. In v0.2.0, sensitive parameters are masked automatically.
+- **Log parameter exposure (pre-v0.2.0):** Tool arguments were logged in plaintext. Masking was introduced in v0.2.0 but only applied from v1.1.0, see below.
 - **Log parameter exposure (v0.2.0 to v1.0.0):** Automatic masking was documented but not applied. Fixed in v1.1.0. Review the logs produced by these versions and rotate any exposed credential.
 - **Shared cache entries (v0.2.0 to v1.0.0):** Parameters listed in `sensitive_params` were ignored by the cache key, so a result could be served to another credential. Fixed in v1.1.0.
 - **Same-name tools (up to v1.0.0):** Tools with the same name in different modules shared their cache entries. Fixed in v1.1.0.

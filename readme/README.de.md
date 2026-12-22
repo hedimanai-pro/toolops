@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 Benchmarks & Auswirkungen
-- **90% Reduzierung von LLM-Aufrufen** durch semantisches Caching.
+- **Weniger LLM-Aufrufe** durch semantisches Caching: Fragen mit gleicher Bedeutung nutzen die gespeicherte Antwort.
 - **<5ms Overhead** pro Tool-Ausführung.
 - **0 Code-Änderungen** an Ihrer Kern-Geschäftslogik.
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 Jeder Agenten-Entwickler stößt an eine Grenze, wenn er vom Demo- in den Produktionsbetrieb wechselt. So vergleicht sich ToolOps mit Standardalternativen:
 
-| Funktion | Standard `@lru_cache` | Framework-Nativ | 🚀 ToolOps v1.0.0 |
+| Funktion | Standard `@lru_cache` | Framework-Nativ | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **Nativer Async / `await` Support** | ❌ | ✅ | ✅ Nativ |
 | **Semantischer (bedeutungsbezogener) Cache** | ❌ | ⚠️ Einfach | ✅ Erweiterte Embeddings |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. Architektur & Sicherheit (v1.0.0)
+### 3. Architektur & Sicherheit
 
-ToolOps v1.0.0 führt eine Enterprise-Grade Architektur ein:
+ToolOps führt eine Enterprise-Grade Architektur ein:
 
 - **Middleware-Pipeline**: Der monolithische Dekorator wurde in eine zusammensetzbare Pipeline (`Logging`, `Cache`, `CircuitBreaker`, `Retry`, `Coalescing`, `Fallback`) refaktorisiert.
-- **SHA-256 Cache-Key-Hashing**: Alle Cache-Schlüssel werden strikt gehasht. Es werden keine sensiblen Daten (Tokens, PII) in Cache-Speichern offengelegt.
+- **SHA-256 Cache-Key-Hashing**: Schlüssel persistenter Caches werden gehasht und legen keine Argumente (Tokens, PII) offen. Tool-Ergebnisse werden unverschlüsselt gespeichert, und `SemanticCache` behält den Fragetext im Arbeitsspeicher.
 - **Automatisches Parameter-Masking**: Tool-Argumente, die sensible Schlüsselwörter (`token`, `password`, `secret` usw.) enthalten, werden in strukturierten Logs automatisch als `***MASKED***` maskiert.
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "Ruft Forschungsdaten ab und speichert sie im Cache."
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOps wird mit einem Kommandozeilen-Tool zur Verwaltung Ihrer Cache-Infrastruk
 
 ```bash
 # Überprüfen Sie den Status aller registrierten Backends
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # Live-Cache-Statistiken für eine App anzeigen
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # Den Cache eines bestimmten Backends leeren
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---
