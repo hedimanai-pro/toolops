@@ -1,0 +1,18 @@
+# Feuille de route
+
+Résumé : adoption du référentiel, puis une version corrective unique, la 1.1.0.
+
+Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections).
+
+## Validations humaines (CYC-04)
+
+| Porte | Objet | Date | Par |
+| --- | --- | --- | --- |
+| Adoption | PROJECT.md, ADR-0001, ROADMAP.md | 2026-12-22 | Hedi Manai |
+| Fiche | F-001 : critères et décisions D1 à D4 | 2026-12-22 | Hedi Manai |
+
+## Fonctionnalités, dans l'ordre de réalisation (PLN-06)
+
+| Ordre | ID | Fonctionnalité | Objectif | Dépend de | Risque | MoSCoW | Statut |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | F-001 | Fiabilisation 1.1.0 | O1, O2 | — | Élevé | Must | En cours |
