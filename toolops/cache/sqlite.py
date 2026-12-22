@@ -3,7 +3,7 @@ Name: sqlite.py
 
 Description: SQLite persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -18,7 +18,14 @@ import asyncio
 import json
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags, _now
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _ensure_json_safe,
+    _normalise_tags,
+    _now,
+)
 
 
 class SQLiteCache(CacheBackend, TaggedCacheMixin):
@@ -52,35 +59,41 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
                 "Install it with: pip install toolops"
             ) from exc
 
-        self._conn = await aiosqlite.connect(self._database)
-        self._conn.row_factory = aiosqlite.Row
-
         async with self._lock:
-            await self._conn.execute("PRAGMA journal_mode=WAL;")
-            await self._conn.execute("PRAGMA foreign_keys=ON;")
-            await self._conn.execute("""
-                CREATE TABLE IF NOT EXISTS toolops_cache (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    expires_at REAL NOT NULL,
-                    created_at REAL NOT NULL
+            if self._conn is not None:
+                return
+            conn = await aiosqlite.connect(self._database)
+            try:
+                conn.row_factory = aiosqlite.Row
+                await conn.execute("PRAGMA journal_mode=WAL;")
+                await conn.execute("PRAGMA foreign_keys=ON;")
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS toolops_cache (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        expires_at REAL NOT NULL,
+                        created_at REAL NOT NULL
+                    )
+                    """)
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS toolops_cache_tags (
+                        cache_key TEXT,
+                        tag TEXT,
+                        PRIMARY KEY (cache_key, tag),
+                        FOREIGN KEY (cache_key) REFERENCES toolops_cache (key) ON DELETE CASCADE
+                    )
+                    """)
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_toolops_expires ON toolops_cache (expires_at);"
                 )
-                """)
-            await self._conn.execute("""
-                CREATE TABLE IF NOT EXISTS toolops_cache_tags (
-                    cache_key TEXT,
-                    tag TEXT,
-                    PRIMARY KEY (cache_key, tag),
-                    FOREIGN KEY (cache_key) REFERENCES toolops_cache (key) ON DELETE CASCADE
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_toolops_tags_tag ON toolops_cache_tags (tag);"
                 )
-                """)
-            await self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_toolops_expires ON toolops_cache (expires_at);"
-            )
-            await self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_toolops_tags_tag ON toolops_cache_tags (tag);"
-            )
-            await self._conn.commit()
+                await conn.commit()
+            except BaseException:
+                await conn.close()
+                raise
+            self._conn = conn
 
     def _check_closed(self) -> None:
         """Check if backend is closed."""
@@ -91,9 +104,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
         """Ensure connection is established."""
         self._check_closed()
         if self._conn is None:
-            async with self._lock:
-                if self._conn is None:
-                    await self.connect()
+            await self.connect()
         return self._conn
 
     async def get_entry(
@@ -176,6 +187,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         conn = await self._ensure_conn()
+        _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
         async with self._lock:
             await conn.execute(
@@ -189,7 +201,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
                 """,
                 (
                     key,
-                    json.dumps(entry.payload(), default=str),
+                    json.dumps(entry.payload()),
                     entry.stale_until,
                     entry.created_at,
                 ),

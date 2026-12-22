@@ -3,7 +3,7 @@ Name: observability.py
 
 Description: Metrics and observability bridge for ToolOps SDK.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -62,7 +62,8 @@ def _render_labels(labels: tuple[tuple[str, str], ...]) -> str:
     if not labels:
         return ""
 
-    parts = [f'{name}="{value}"' for name, value in labels]
+    escapes = str.maketrans({"\\": r"\\", '"': r"\"", "\n": r"\n"})
+    parts = [f'{name}="{value.translate(escapes)}"' for name, value in labels]
     return "{" + ",".join(parts) + "}"
 
 
@@ -210,12 +211,11 @@ class PrometheusMetrics:
             lines.append(f"# TYPE {h_name} {metric_type}")
             for h_labels, h_snapshot in sorted(h_series.items()):
                 assert h_snapshot.buckets is not None
-                cumulative = 0
+                # histogram() already counts each value in every larger bucket
                 for bucket, count in sorted(h_snapshot.buckets.items()):
-                    cumulative += count
                     bucket_labels = h_labels + (("le", str(bucket)),)
                     lines.append(
-                        f"{h_name}_bucket{_render_labels(bucket_labels)} {cumulative}"
+                        f"{h_name}_bucket{_render_labels(bucket_labels)} {count}"
                     )
 
                 inf_labels = h_labels + (("le", "+Inf"),)

@@ -31,6 +31,7 @@ En tant que développeur d'agents, je veux que ToolOps fasse ce que son README a
 | F-001.AC6 | des appels regroupés | le premier appelant est annulé | les autres reçoivent leur résultat | Reproduit |
 | F-001.AC7 | un outil synchrone et une boucle asyncio active | il est appelé | il rend son résultat sans blocage | Reproduit |
 | F-001.AC8 | un outil synchrone avec `timeout` | il dépasse ce délai | `TimeoutError` est levée | Reproduit |
+| F-001.AC25 | un circuit ouvert et une valeur périmée | elle est servie | elle reste périmée en cache | Lu, puis reproduit |
 
 ### Caches
 
@@ -113,10 +114,12 @@ Ordre du pipeline corrigé : Fallback, Logging, Cache, CircuitBreaker, Retry, Co
 
 ## Tâches
 
-- [ ] T-001.1 — Écrire les tests des critères, corriger tous les défauts, mettre à jour la documentation et la version : une branche, une PR.
+- [x] T-001.1 — Écrire les tests des critères, corriger tous les défauts, mettre à jour la documentation et la version : une branche, une PR.
 
 ## Historique
 
 | Date | Type | Description | Validé par |
 | --- | --- | --- | --- |
 | 2026-12-22 | Création | Fiche initiale | Hedi Manai |
+| 2026-12-22 | Changement | AC25 ajouté : défaut découvert dans les lignes corrigées pour AC4 | En attente |
+| 2026-12-22 | Changement | `test_stale_if_error_returns_last_good_value` lit la clé par `__toolops__` : conséquence d'AC3 (CHG-08) | En attente |

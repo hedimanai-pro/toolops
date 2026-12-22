@@ -3,7 +3,7 @@ Name: memory.py
 
 Description: In-memory cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -15,16 +15,36 @@ Note: This project is open source for knowledge sharing
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags, _now
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _isolate,
+    _normalise_tags,
+    _now,
+)
 
 
 class MemoryCache(CacheBackend, TaggedCacheMixin):
     """In-memory cache implementation with async thread-safety."""
 
-    def __init__(self) -> None:
-        """Initialize memory store, indices, and async lock."""
+    def __init__(self, max_entries: int = 10_000) -> None:
+        """
+        Initialize memory store, indices, and async lock.
+
+        Args:
+            max_entries: Max in-memory entries.
+
+        Raises:
+            ValueError: If max_entries is lower than 1.
+        """
+        if max_entries < 1:
+            raise ValueError("max_entries must be at least 1.")
+
+        self._max_entries = max_entries
         self._store: dict[str, CacheEntry] = {}
         self._tag_index: dict[str, set[str]] = {}
         self._hits = 0
@@ -62,6 +82,16 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             del self._store[key]
             return None
         return entry
+
+    def _make_room(self) -> None:
+        """Remove expired entries, then the oldest one if still full."""
+        if len(self._store) < self._max_entries:
+            return
+
+        now = _now()
+        expired = [key for key, entry in self._store.items() if entry.is_expired(now)]
+        for key in expired or [next(iter(self._store))]:
+            self._unindex(self._store.pop(key))
 
     def _index(self, entry: CacheEntry) -> None:
         """
@@ -105,7 +135,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             entry = self._purge_if_expired(key)
             if entry and entry.is_fresh():
                 self._hits += 1
-                return entry.value
+                return _isolate(entry.value)
 
             self._misses += 1
             return None
@@ -131,11 +161,8 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             if not entry:
                 return None
 
-            if entry.is_fresh():
-                return entry
-
-            if allow_stale and entry.is_stale():
-                return entry
+            if entry.is_fresh() or (allow_stale and entry.is_stale()):
+                return replace(entry, value=_isolate(entry.value))
 
             return None
 
@@ -162,11 +189,14 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         self._check_closed()
         async with self._lock:
-            existing = self._store.get(key)
+            existing = self._store.pop(key, None)
             if existing:
                 self._unindex(existing)
 
-            entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
+            self._make_room()
+            entry = CacheEntry.create(
+                key, _isolate(value), ttl, tags=tags, stale_ttl=stale_ttl
+            )
             self._store[key] = entry
             self._index(entry)
             self._sets += 1
@@ -236,7 +266,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         entry = self._purge_if_expired(key)
         if not entry:
             return None
-        return entry.inspect()
+        return replace(entry, value=_isolate(entry.value)).inspect()
 
     async def stats(self) -> dict[str, Any]:
         """

@@ -3,7 +3,7 @@ Name: postgres.py
 
 Description: PostgreSQL persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -14,11 +14,18 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _ensure_json_safe,
+    _normalise_tags,
+)
 
 _PG_INIT = """
 CREATE TABLE IF NOT EXISTS toolops_cache (
@@ -49,14 +56,20 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
+        self._lock = asyncio.Lock()
         self._closed = False
 
     def _check_closed(self) -> None:
         """Check if backend is closed and raise error."""
         if self._closed:
             raise RuntimeError("PostgresCache is closed.")
+
+    async def _ensure_pool(self) -> Any:
+        """Ensure pool is established and return pool."""
+        self._check_closed()
         if self._pool is None:
-            raise RuntimeError("PostgresCache is not connected. Call connect() first.")
+            await self.connect()
+        return self._pool
 
     async def connect(self) -> None:
         """Establish database connection pool."""
@@ -74,9 +87,17 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
                     schema="pg_catalog",
                 )
 
-            self._pool = await asyncpg.create_pool(self._dsn, init=_init_conn)
-            async with self._pool.acquire() as conn:
-                await conn.execute(_PG_INIT)
+            async with self._lock:
+                if self._pool is not None:
+                    return
+                pool = await asyncpg.create_pool(self._dsn, init=_init_conn)
+                try:
+                    async with pool.acquire() as conn:
+                        await conn.execute(_PG_INIT)
+                except BaseException:
+                    await pool.close()
+                    raise
+                self._pool = pool
 
         except ImportError as exc:
             raise ImportError(
@@ -97,12 +118,12 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         Returns:
             Entry or None.
         """
-        self._check_closed()
+        pool = await self._ensure_pool()
         query = "SELECT value, expires_at FROM toolops_cache WHERE key = $1"
         if not include_expired:
             query += " AND expires_at > NOW()"
 
-        async with self._pool.acquire() as conn:
+        async with pool.acquire() as conn:
             row = await conn.fetchrow(query, key)
 
         if not row:
@@ -178,9 +199,10 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
             tags: Optional tags.
             stale_ttl: Optional stale TTL.
         """
-        self._check_closed()
+        pool = await self._ensure_pool()
+        _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
-        async with self._pool.acquire() as conn:
+        async with pool.acquire() as conn:
             await conn.execute(
                 """
                 INSERT INTO toolops_cache (key, value, expires_at, tags)
@@ -204,14 +226,14 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         Args:
             key: Cache key.
         """
-        self._check_closed()
-        async with self._pool.acquire() as conn:
+        pool = await self._ensure_pool()
+        async with pool.acquire() as conn:
             await conn.execute("DELETE FROM toolops_cache WHERE key = $1", key)
 
     async def clear(self) -> None:
         """Clear Postgres cache table."""
-        self._check_closed()
-        async with self._pool.acquire() as conn:
+        pool = await self._ensure_pool()
+        async with pool.acquire() as conn:
             await conn.execute("DELETE FROM toolops_cache")
 
     async def invalidate_tags(self, tags: list[str]) -> int:
@@ -228,12 +250,12 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         Returns:
             Removed count.
         """
-        self._check_closed()
+        pool = await self._ensure_pool()
         wanted = _normalise_tags(tags)
         if not wanted:
             return 0
 
-        async with self._pool.acquire() as conn:
+        async with pool.acquire() as conn:
             total = 0
             for tag in wanted:
                 result = await conn.execute(
@@ -267,16 +289,16 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         Returns:
             Stats dictionary.
         """
-        self._check_closed()
+        pool = await self._ensure_pool()
         total = self._hits + self._misses
-        async with self._pool.acquire() as conn:
+        async with pool.acquire() as conn:
             active_entries = await conn.fetchval(
                 "SELECT COUNT(*) FROM toolops_cache WHERE expires_at > NOW()"
             )
         return {
             "backend": "postgres",
             "active_entries": active_entries,
-            "pool_size": self._pool.get_size() if self._pool else 0,
+            "pool_size": pool.get_size(),
             "hits": self._hits,
             "misses": self._misses,
             "sets": self._sets,

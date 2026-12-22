@@ -3,7 +3,7 @@ Name: test_mcp.py
 
 Description: Tests for Model Context Protocol (MCP) integration.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -12,7 +12,11 @@ LinkedIn: https://www.linkedin.com/in/hedimanai
 Note: This project is open source for knowledge sharing
 """
 
-from toolops import readonly
+from __future__ import annotations
+
+from typing import Any
+
+from toolops import readonly, tool
 from toolops.integrations.mcp import MCPIntegration
 
 
@@ -61,3 +65,40 @@ def test_mcp_wrap_handler():
 
     wrapped = MCPIntegration.wrap_mcp_handler(sample_tool)
     assert wrapped == sample_tool
+
+
+def test_f001_ac20_mcp_definition_resolves_types_and_custom_name():
+    """F-001.AC20: postponed, generic and optional types are resolved."""
+
+    @tool(name="custom_search")
+    async def search(
+        limit: int, tags: list[str], filters: dict[str, Any], score: float | None
+    ) -> str:
+        return ""
+
+    definition = MCPIntegration.to_mcp_definition(search)
+    types = {
+        name: schema["type"]
+        for name, schema in definition["inputSchema"]["properties"].items()
+    }
+
+    assert definition["name"] == "custom_search"
+    assert types == {
+        "limit": "integer",
+        "tags": "array",
+        "filters": "object",
+        "score": "number",
+    }
+
+
+def test_f001_ac20_mcp_definition_survives_unresolvable_annotations():
+    """F-001.AC20: one unknown annotation does not degrade the others."""
+
+    @tool()
+    async def search(limit: int, client: MissingType) -> str:  # noqa: F821
+        return ""
+
+    properties = MCPIntegration.to_mcp_definition(search)["inputSchema"]["properties"]
+
+    assert properties["limit"]["type"] == "integer"
+    assert properties["client"]["type"] == "string"

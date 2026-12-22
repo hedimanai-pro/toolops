@@ -46,28 +46,25 @@ async def test_tool_decorator_initialization_variants():
 
 
 @pytest.mark.asyncio
-async def test_decorator_with_sensitive_params():
-    """Test sensitive_params exclusion from cache keys."""
+async def test_f001_ac2_sensitive_params_isolate_cache_entries():
+    """F-001.AC2: a result is never shared between two credentials."""
     cache_manager.register("memory", MemoryCache(), is_default=True)
 
     @readonly(cache_backend="memory", sensitive_params=["api_key"])
     async def call_api(api_key: str, query: str):
+        if api_key != "secret1":
+            raise PermissionError("denied")
         return f"result_{query}"
 
-    # These two calls should share the same cache key because api_key is excluded
-    await call_api(api_key="secret1", query="test")
+    assert await call_api(api_key="secret1", query="test") == "result_test"
+    assert await call_api(api_key="secret1", query="test") == "result_test"
 
-    # Manually check cache
-    stats = await cache_manager.stats()
-    assert stats["memory"]["size"] == 1
-
-    # Call with different api_key but same query
-    res = await call_api(api_key="secret2", query="test")
-    assert res == "result_test"
+    with pytest.raises(PermissionError, match="denied"):
+        await call_api(api_key="secret2", query="test")
 
     stats = await cache_manager.stats()
     assert stats["memory"]["hits"] == 1
-    assert stats["memory"]["size"] == 1
+    assert "secret1" not in "".join(cache_manager.backend("memory")._store)
 
 
 def test_build_cache_key_logic():
@@ -96,3 +93,66 @@ def test_mask_params_logic():
     assert masked["query"] == "hello"
     assert masked["api_key"] == "***MASKED***"
     assert masked["user_password"] == "***MASKED***"
+
+
+@pytest.mark.asyncio
+async def test_f001_ac1_sensitive_values_are_masked_in_logs(caplog):
+    """F-001.AC1: sensitive values never reach the structured logs."""
+
+    @sideeffect(sensitive_params=["session"])
+    async def login(session: str, password: str, headers: dict, city: str) -> str:
+        return city
+
+    with caplog.at_level("INFO", logger="toolops"):
+        await login(
+            "SENTINEL_A", "SENTINEL_B", {"Authorization": "SENTINEL_C"}, "Paris"
+        )
+
+    assert "SENTINEL" not in caplog.text
+    assert "***MASKED***" in caplog.text
+    assert "Paris" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_f001_ac3_same_name_tools_stay_isolated():
+    """F-001.AC3: tools sharing a name keep separate caches and breakers."""
+    cache_manager.register("memory", MemoryCache(), is_default=True)
+
+    def build(module: str, fail: bool):
+        async def search(q: str) -> str:
+            if fail:
+                raise ValueError("down")
+            return module
+
+        search.__module__ = module
+        return readonly(circuit_breaker=True, circuit_failure_threshold=1)(search)
+
+    first, second = build("pkg.first", False), build("pkg.second", False)
+    broken = build("pkg.broken", True)
+
+    assert await first("x") == "pkg.first"
+    with pytest.raises(ValueError, match="down"):
+        await broken("x")
+    assert await second("x") == "pkg.second"
+
+
+@pytest.mark.asyncio
+async def test_f001_ac17_default_argument_shares_cache_key():
+    """F-001.AC17: omitting a default or passing it gives the same key."""
+    cache_manager.register("memory", MemoryCache(), is_default=True)
+    calls = 0
+
+    @readonly()
+    async def fetch(page: int, size: int = 1) -> int:
+        nonlocal calls
+        calls += 1
+        return size
+
+    await fetch(1)
+    await fetch(1, 1)
+    await fetch(page=1, size=1)
+    assert calls == 1
+
+    await fetch(1, 2)
+    await fetch(1, True)
+    assert calls == 3

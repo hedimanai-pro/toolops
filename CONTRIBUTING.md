@@ -104,8 +104,6 @@ tests/                          # Test suite
 │   ├── test_mcp.py            # MCP integration tests
 │   └── test_langgraph_integration.py  # LangGraph integration tests
 ├── .github/workflows/          # CI/CD pipelines
-├── benchmarks/                 # Performance benchmarks
-├── examples/                   # Usage examples
 ├── pyproject.toml             # Package configuration (PEP 621)
 ├── Makefile                   # Development commands
 ├── CHANGELOG.md               # Release history
@@ -188,7 +186,7 @@ def example(param: str) -> int:
 2. **Integrations go in `toolops/integrations/`.** Framework-specific code is isolated.
 3. **All backends implement `CacheBackend`.** The ABC interface is the contract.
 4. **Prefer composition over inheritance.** Middlewares are composed, not inherited.
-5. **Zero dependencies for core usage.** Everything optional must be import-guarded.
+5. **Import-guard heavy dependencies.** Drivers and models are installed by default but loaded only when used.
 
 ---
 
@@ -338,18 +336,18 @@ Use the [Feature Request template](https://github.com/hedimanai-pro/toolops/issu
 
 ## Release Process
 
-Releases are automated via GitHub Actions:
+Releases are built by GitHub Actions and published manually:
 
 1. Update `CHANGELOG.md` with the new version.
-2. Bump version in `pyproject.toml`.
+2. Bump version in `pyproject.toml` and `toolops/__init__.py`.
 3. Commit: `git commit -m "chore(release): bump version to v0.X.Y"`
 4. Tag: `git tag -a v0.X.Y -m "Release v0.X.Y"`
 5. Push: `git push origin main --tags`
 
 The [release.yml](.github/workflows/release.yml) workflow will:
 - Run the full test suite
-- Build the distribution
-- Publish to PyPI automatically
+- Build the distribution and check it with Twine
+- Upload it as a workflow artifact, to be published to PyPI manually
 
 ---
 

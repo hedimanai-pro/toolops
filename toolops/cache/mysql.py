@@ -3,7 +3,7 @@ Name: mysql.py
 
 Description: MySQL and MariaDB persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -20,7 +20,14 @@ import json
 import urllib.parse
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags, _now
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _ensure_json_safe,
+    _normalise_tags,
+    _now,
+)
 
 
 def parse_mysql_dsn(dsn: str) -> dict[str, Any]:
@@ -37,11 +44,11 @@ def parse_mysql_dsn(dsn: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "host": parsed.hostname or "localhost",
         "port": parsed.port or 3306,
-        "user": parsed.username or "root",
-        "password": parsed.password or "",
+        "user": urllib.parse.unquote(parsed.username or "root"),
+        "password": urllib.parse.unquote(parsed.password or ""),
     }
     if parsed.path:
-        kwargs["db"] = parsed.path.lstrip("/")
+        kwargs["db"] = urllib.parse.unquote(parsed.path.lstrip("/"))
     return kwargs
 
 
@@ -116,43 +123,49 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
         # Ensure autocommit is enabled to match transaction handling
         params.setdefault("autocommit", True)
 
-        self._pool = await aiomysql.create_pool(**params)
-
-        async with self._pool.acquire() as conn, await conn.cursor() as cur:
-            await cur.execute("""
-                    CREATE TABLE IF NOT EXISTS toolops_cache (
-                        `key` VARCHAR(255) PRIMARY KEY,
-                        `value` LONGTEXT NOT NULL,
-                        `expires_at` TIMESTAMP NOT NULL,
-                        `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                    )
-                    """)
-            await cur.execute("""
-                    CREATE TABLE IF NOT EXISTS toolops_cache_tags (
-                        `cache_key` VARCHAR(255),
-                        `tag` VARCHAR(255),
-                        PRIMARY KEY (`cache_key`, `tag`),
-                        FOREIGN KEY (`cache_key`) REFERENCES toolops_cache (`key`) ON DELETE CASCADE
-                    )
-                    """)
-            # Fail-safe index creation
-            with contextlib.suppress(Exception):
-                await cur.execute(
-                    "CREATE INDEX idx_toolops_expires ON toolops_cache (expires_at)"
-                )
-            with contextlib.suppress(Exception):
-                await cur.execute(
-                    "CREATE INDEX idx_toolops_tags_tag ON toolops_cache_tags (tag)"
-                )
+        async with self._lock:
+            if self._pool is not None:
+                return
+            pool = await aiomysql.create_pool(**params)
+            try:
+                async with pool.acquire() as conn, await conn.cursor() as cur:
+                    await cur.execute("""
+                            CREATE TABLE IF NOT EXISTS toolops_cache (
+                                `key` VARCHAR(255) PRIMARY KEY,
+                                `value` LONGTEXT NOT NULL,
+                                `expires_at` TIMESTAMP NOT NULL,
+                                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                            )
+                            """)
+                    await cur.execute("""
+                            CREATE TABLE IF NOT EXISTS toolops_cache_tags (
+                                `cache_key` VARCHAR(255),
+                                `tag` VARCHAR(255),
+                                PRIMARY KEY (`cache_key`, `tag`),
+                                FOREIGN KEY (`cache_key`) REFERENCES toolops_cache (`key`) ON DELETE CASCADE
+                            )
+                            """)
+                    # Fail-safe index creation
+                    with contextlib.suppress(Exception):
+                        await cur.execute(
+                            "CREATE INDEX idx_toolops_expires ON toolops_cache (expires_at)"
+                        )
+                    with contextlib.suppress(Exception):
+                        await cur.execute(
+                            "CREATE INDEX idx_toolops_tags_tag ON toolops_cache_tags (tag)"
+                        )
+            except BaseException:
+                pool.close()
+                await pool.wait_closed()
+                raise
+            self._pool = pool
 
     async def _ensure_pool(self) -> Any:
         """Ensure pool is established and return pool."""
         if self._closed:
             raise RuntimeError("MySQLCache is closed.")
         if self._pool is None:
-            async with self._lock:
-                if self._pool is None:
-                    await self.connect()
+            await self.connect()
         return self._pool
 
     async def get_entry(
@@ -237,6 +250,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         pool = await self._ensure_pool()
+        _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
 
         upsert_query = """
@@ -255,7 +269,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
                     upsert_query,
                     (
                         key,
-                        json.dumps(entry.payload(), default=str),
+                        json.dumps(entry.payload()),
                         entry.stale_until,
                         entry.created_at,
                     ),

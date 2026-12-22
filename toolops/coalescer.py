@@ -3,7 +3,7 @@ Name: coalescer.py
 
 Description: Request coalescing for concurrent tool calls.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -15,7 +15,16 @@ Note: This project is open source for knowledge sharing
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any, Callable
+
+
+@dataclass
+class _PendingCall:
+    """Execution in progress and number of callers waiting for it."""
+
+    task: asyncio.Future[Any]
+    waiters: int = 0
 
 
 class RequestCoalescer:
@@ -24,11 +33,14 @@ class RequestCoalescer:
     def __init__(self) -> None:
         """Initialize the pending requests store."""
 
-        self._pending: dict[str, asyncio.Future[Any]] = {}
+        self._pending: dict[str, _PendingCall] = {}
 
     async def execute(self, key: str, func: Callable[..., Any], **kwargs: Any) -> Any:
         """
         Execute function or wait for a pending execution of the same key.
+
+        The execution belongs to no caller in particular: it is cancelled only
+        when every caller is.
 
         Args:
             key: Coalescing key.
@@ -39,21 +51,20 @@ class RequestCoalescer:
             Result of the execution.
         """
 
-        if key in self._pending:
-            return await asyncio.shield(self._pending[key])
+        pending = self._pending.get(key)
+        if pending is None:
+            pending = _PendingCall(asyncio.ensure_future(func(**kwargs)))
+            self._pending[key] = pending
 
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[Any] = loop.create_future()
-        self._pending[key] = future
-
+        pending.waiters += 1
         try:
-            result = await func(**kwargs)
-            future.set_result(result)
-            return result
-
-        except Exception as exc:
-            future.set_exception(exc)
-            raise
+            return await asyncio.shield(pending.task)
 
         finally:
-            self._pending.pop(key, None)
+            pending.waiters -= 1
+            if not pending.waiters:
+                pending.task.cancel()
+
+            finished = pending.task.done() or not pending.waiters
+            if finished and self._pending.get(key) is pending:
+                del self._pending[key]

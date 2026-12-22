@@ -5,6 +5,44 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
+## [1.1.0] — Unreleased
+
+Upgrading is recommended for every user: this version fixes two data exposure issues. Cache keys change, so existing caches start empty.
+
+### Security
+
+- **Log masking** — Sensitive arguments are now masked in structured logs, including in nested dictionaries. The masking was documented since 0.2.0 but never applied. `sensitive_params` adds names to mask.
+- **Credential isolation** — `sensitive_params` no longer removes values from the cache key. A result obtained with one credential is never served to another.
+- **Tool isolation** — Tools sharing a name in different modules no longer share cache entries and circuit breakers. The unique identifier is available as `tool.__toolops__`, to use with `build_cache_key` and `toolops inspect-key --tool`.
+
+### Added
+
+- `MemoryCache(max_entries=10_000)` — Expired entries are removed first, then the oldest ones.
+- `toolops --version`.
+- `status="failed"` in `toolops_tool_calls_total`.
+- `py.typed` marker (PEP 561).
+
+### Changed
+
+- **Pipeline order** — `CircuitBreakerMiddleware` now wraps `RetryMiddleware`. An open circuit blocks retries, and a call saved by a retry is not a failure.
+- **Persistent caches** — A result that JSON would alter (tuples, integer keys, dates) is no longer stored, and a `cache_write_error` warning is logged. Calling `set()` directly raises `TypeError`.
+- `toolops doctor` exits with code 1 when a backend is unreachable.
+
+### Fixed
+
+- **SemanticCache** — Questions are compared by meaning again: the embedder received a SHA-256 hash since 0.2.0. The tool and its other arguments must match exactly.
+- **Deadlocks** — SQLite, Valkey and Redis used before `connect()`, sync tools called inside a running event loop, and coalesced calls whose first caller is cancelled.
+- **PostgresCache** — Connects on first use instead of silently caching nothing.
+- **Timeouts** — `timeout` applies to sync tools. The abandoned thread ends with the function.
+- **Stale data** — A stale value served by an open circuit is no longer stored as fresh.
+- **MemoryCache and SemanticCache** — Mutating a returned value no longer alters the cache.
+- **Cache keys** — Omitting a default argument or passing it gives the same key.
+- **FileCache** — Invalid JSON files are ignored.
+- **MySQLCache** — Percent-encoded DSN credentials are decoded.
+- **Prometheus** — Histogram buckets are correct, labels are escaped, and only actual retries are counted.
+- **MCP** — Postponed, generic and optional annotations are resolved, and custom tool names are used.
+- **CrewAI** — Compatible with current versions (`crewai.tools`).
+
 ## [1.0.0] — 2026-05-30
 
 ### Added

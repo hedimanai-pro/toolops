@@ -14,10 +14,18 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import re
+from importlib.resources import files
+from pathlib import Path
+
 import pytest
 
-from toolops import cache_manager, prometheus_metrics, readonly
+import toolops
+from toolops import cache_manager, prometheus_metrics, readonly, tool
 from toolops.cache import MemoryCache
+from toolops.observability import PrometheusMetrics
+
+ROOT = Path(__file__).parent.parent
 
 
 @pytest.mark.asyncio
@@ -41,3 +49,62 @@ async def test_prometheus_metrics_include_cache_and_duration_series():
     assert 'status="cached"' in rendered
     assert "toolops_tool_duration_seconds_bucket" in rendered
     assert "toolops_cache_hits_total" in rendered
+
+
+def test_f001_ac18_histogram_buckets_and_labels_are_valid():
+    """F-001.AC18: buckets are cumulative once and labels are escaped."""
+    registry = PrometheusMetrics()
+    registry.histogram("h", "Help.", value=0.3, labels={"tool": 'a"b\\c\nd'})
+    lines = registry.render().splitlines()
+
+    counts = [int(line.rsplit(" ", 1)[1]) for line in lines if "_bucket" in line]
+    assert counts == [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+    assert all('tool="a\\"b\\\\c\\nd"' in line for line in lines[2:])
+
+
+@pytest.mark.asyncio
+async def test_f001_ac19_failures_and_real_retries_are_counted():
+    """F-001.AC19: failures are recorded and only actual retries count."""
+
+    @tool(retry_count=1, retry_delay=0.001)
+    async def boom() -> None:
+        raise ValueError("down")
+
+    @tool()
+    async def once() -> None:
+        raise ValueError("down")
+
+    for failing in (boom, once):
+        with pytest.raises(ValueError, match="down"):
+            await failing()
+
+    rendered = prometheus_metrics()
+    assert 'status="failed",tool="boom"} 1.0' in rendered
+    assert 'toolops_retries_total{tool="boom"} 1.0' in rendered
+    assert 'toolops_retries_total{tool="once"}' not in rendered
+
+
+def test_f001_ac23_package_ships_type_marker():
+    """F-001.AC23: the package declares its inline types (PEP 561)."""
+    assert (files("toolops") / "py.typed").is_file()
+
+
+def test_f001_ac24_documentation_matches_the_code():
+    """F-001.AC24: documented metrics and versions exist in the code."""
+    source = (ROOT / "toolops" / "observability.py").read_text(encoding="utf-8")
+    known = set(re.findall(r'"(toolops_[a-z_]+)"', source))
+    readmes = [ROOT / "README.md", *(ROOT / "readme").glob("*.md")]
+    assert len(readmes) == 10
+
+    for readme in readmes:
+        text = readme.read_text(encoding="utf-8")
+        cited = set(re.findall(r"`(toolops_[a-z_]+_(?:total|seconds|state))`", text))
+        assert cited
+        assert cited <= known, readme.name
+        assert "coverage-100" not in text, readme.name
+
+    minor = toolops.__version__.rsplit(".", 1)[0]
+    assert f"{minor}.x" in (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert f"[{toolops.__version__}]" in (ROOT / "CHANGELOG.md").read_text(
+        encoding="utf-8"
+    )
