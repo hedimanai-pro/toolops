@@ -14,10 +14,15 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+
+from toolops import __version__, cache_manager
+from toolops.cache import MemoryCache
 from toolops.cli import main
 
 
@@ -128,8 +133,6 @@ def test_cli_metrics_and_invalidate(monkeypatch, capsys):
     async def some_tool():
         return 1
 
-    import asyncio
-
     asyncio.run(some_tool())
 
     main(["--app", "extra_toolops_app:setup", "metrics"])
@@ -140,3 +143,35 @@ def test_cli_metrics_and_invalidate(monkeypatch, capsys):
     inv_output = json.loads(capsys.readouterr().out)
     assert inv_output["deleted"] == 0
     assert inv_output["tags"] == ["t1"]
+
+
+def test_f001_ac22_cli_version(capsys):
+    """F-001.AC22: --version prints the installed version."""
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--version"])
+
+    assert exit_info.value.code == 0
+    assert __version__ in capsys.readouterr().out
+
+
+def test_f001_ac22_doctor_fails_on_connection_error(monkeypatch, capsys):
+    """F-001.AC22: doctor exits with an error when a backend is unreachable."""
+
+    class Unreachable(MemoryCache):
+        async def connect(self) -> None:
+            raise ConnectionError("refused")
+
+    monkeypatch.setattr("toolops.cli._dependency_status", dict)
+
+    async def register(name: str, backend: type[MemoryCache]) -> None:
+        cache_manager.register(name, backend())
+
+    # Python 3.9 needs a running loop to create the asyncio.Lock of a backend
+    asyncio.run(register("ok", MemoryCache))
+    assert main(["doctor"]) == 0
+    capsys.readouterr()
+
+    asyncio.run(register("down", Unreachable))
+    assert main(["doctor"]) == 1
+    assert json.loads(capsys.readouterr().out)["connect_errors"] == {"down": "refused"}

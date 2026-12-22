@@ -12,9 +12,12 @@ LinkedIn: https://www.linkedin.com/in/hedimanai
 Note: This project is open source for knowledge sharing
 """
 
+import asyncio
+import time
+
 import pytest
 
-from toolops import readonly
+from toolops import readonly, sideeffect
 
 
 @readonly(cache_backend=None)
@@ -40,10 +43,36 @@ def test_sync_wrapper_no_loop():
 
 
 @pytest.mark.asyncio
-async def test_sync_wrapper_standard_usage():
-    """Verify sync-wrapped tool logic (placeholder for async context check)."""
+async def test_f001_ac7_sync_tool_runs_inside_active_loop():
+    """F-001.AC7: a sync tool returns its result while a loop is running."""
 
-    pass
+    assert sync_tool_wrapped(10) == 20
+
+
+def test_f001_ac8_sync_tool_honours_timeout():
+    """F-001.AC8: a sync tool exceeding its timeout raises without waiting."""
+
+    @sideeffect(timeout=0.05)
+    def slow() -> str:
+        time.sleep(1.0)
+        return "finished"
+
+    start = time.monotonic()
+    with pytest.raises(asyncio.TimeoutError):
+        slow()
+    assert time.monotonic() - start < 0.8
+
+
+def test_f001_ac8_sync_tool_with_timeout_keeps_result_and_error():
+    """F-001.AC8: results and errors still pass through within the timeout."""
+
+    @sideeffect(timeout=5.0)
+    def divide(a: int, b: int) -> float:
+        return a / b
+
+    assert divide(4, 2) == 2.0
+    with pytest.raises(ZeroDivisionError):
+        divide(1, 0)
 
 
 def test_sync_call_works():

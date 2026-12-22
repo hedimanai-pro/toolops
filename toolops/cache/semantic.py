@@ -3,7 +3,7 @@ Name: semantic.py
 
 Description: Similarity-based semantic cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import json
 from collections import deque
+from dataclasses import replace
 from typing import Any, cast
 
 from .base import (
     CacheBackend,
     CacheEntry,
     TaggedCacheMixin,
+    _isolate,
     _normalise_tags,
     _now,
     cosine_similarity,
@@ -104,6 +106,8 @@ class OpenAIEmbedder:
 class SemanticCache(CacheBackend, TaggedCacheMixin):
     """Similarity-based semantic cache with O(1) LRU eviction."""
 
+    semantic = True
+
     def __init__(
         self, embedder: Any, threshold: float = 0.92, max_entries: int = 1_000
     ) -> None:
@@ -138,24 +142,27 @@ class SemanticCache(CacheBackend, TaggedCacheMixin):
         """Close semantic cache."""
         self._closed = True
 
-    def _extract_query(self, key: str) -> str:
+    def _split_key(self, key: str) -> tuple[str, str]:
         """
-        Extract query text from key.
+        Split a `<scope>:[[<param>, <question>]]` key.
 
         Args:
             key: Cache key.
 
         Returns:
-            Extracted text.
+            Scope to match exactly and question to match by meaning. The
+            question is empty when the key only allows an exact match. A key
+            in another format is a question without scope.
         """
+        scope, separator, payload = key.partition(":[[")
         try:
-            payload = key.split(":", 1)[1]
-            pairs = json.loads(payload)
-            if pairs and isinstance(pairs, list) and pairs[0]:
-                return str(pairs[0][1])
-        except Exception:
-            pass
-        return key
+            pairs = json.loads(f"[[{payload}") if separator else None
+        except ValueError:
+            pairs = None
+
+        if not pairs:
+            return "", key
+        return scope, str(pairs[0][1]) if len(pairs[0]) > 1 else ""
 
     def _cleanup(self) -> None:
         """Remove expired entries from memory."""
@@ -205,19 +212,22 @@ class SemanticCache(CacheBackend, TaggedCacheMixin):
             if entry.key != key:
                 continue
 
-            if entry.is_fresh(now):
-                return entry
+            if entry.is_fresh(now) or (allow_stale and entry.is_stale(now)):
+                return replace(entry, value=_isolate(entry.value))
 
-            if allow_stale and entry.is_stale(now):
-                return entry
+        scope, query = self._split_key(key)
+        if not query:
+            return None
 
-        query = self._extract_query(key)
         embedding = await self._embedder.embed(query)
         best_score = 0.0
         best_entry: CacheEntry | None = None
 
         for wrapped in self._entries:
             entry = wrapped["entry"]
+            if wrapped["scope"] != scope or not wrapped["embedding"]:
+                continue
+
             if entry.is_expired(now):
                 continue
 
@@ -231,7 +241,7 @@ class SemanticCache(CacheBackend, TaggedCacheMixin):
 
         if best_entry and best_score >= self._threshold:
             self._semantic_hits += 1
-            return best_entry
+            return replace(best_entry, value=_isolate(best_entry.value))
 
         return None
 
@@ -255,9 +265,11 @@ class SemanticCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         self._check_closed()
-        query = self._extract_query(key)
+        scope, query = self._split_key(key)
         embedding = await self._embedder.embed(query) if query else []
-        entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
+        entry = CacheEntry.create(
+            key, _isolate(value), ttl, tags=tags, stale_ttl=stale_ttl
+        )
         self._cleanup()
 
         # Remove existing entry for this key to avoid duplicates
@@ -266,7 +278,9 @@ class SemanticCache(CacheBackend, TaggedCacheMixin):
             maxlen=self._max_entries,
         )
 
-        self._entries.append({"entry": entry, "query": query, "embedding": embedding})
+        self._entries.append(
+            {"entry": entry, "scope": scope, "query": query, "embedding": embedding}
+        )
         self._sets += 1
 
     async def delete(self, key: str) -> None:

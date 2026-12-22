@@ -3,7 +3,7 @@ Name: mcp.py
 
 Description: Model Context Protocol (MCP) integration for ToolOps.
 
-Last_updated: 2026-05-03
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -15,7 +15,42 @@ Note: This project is open source for knowledge sharing
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable
+import re
+import types
+from typing import Any, Callable, Union, get_args, get_origin
+
+_JSON_TYPES = {
+    "int": "integer",
+    "float": "number",
+    "bool": "boolean",
+    "dict": "object",
+    "list": "array",
+}
+
+
+def _json_type(annotation: Any) -> str:
+    """
+    Convert a parameter annotation to a JSON Schema type.
+
+    Args:
+        annotation: Type, generic alias, or postponed annotation string.
+
+    Returns:
+        JSON Schema type, "string" when the annotation is unknown.
+    """
+
+    if isinstance(annotation, str):
+        text = re.sub(r"typing\.|Optional\[|\|\s*None|None\s*\|", "", annotation)
+        name = re.split(r"\W", text.strip(), maxsplit=1)[0]
+        is_union = "|" in text or name == "Union"
+        return "string" if is_union else _JSON_TYPES.get(name.lower(), "string")
+
+    origin = get_origin(annotation)
+    if origin in (Union, getattr(types, "UnionType", Union)):
+        members = [arg for arg in get_args(annotation) if arg is not type(None)]
+        return _json_type(members[0]) if len(members) == 1 else "string"
+
+    return _JSON_TYPES.get(getattr(origin or annotation, "__name__", ""), "string")
 
 
 class MCPIntegration:
@@ -41,28 +76,12 @@ class MCPIntegration:
         required = []
 
         for name, param in sig.parameters.items():
-            param_type = "string"
-            if param.annotation is int:
-                param_type = "integer"
-
-            elif param.annotation is float:
-                param_type = "number"
-
-            elif param.annotation is bool:
-                param_type = "boolean"
-
-            elif param.annotation is dict:
-                param_type = "object"
-
-            elif param.annotation is list:
-                param_type = "array"
-
-            properties[name] = {"type": param_type}
+            properties[name] = {"type": _json_type(param.annotation)}
             if param.default is inspect.Parameter.empty:
                 required.append(name)
 
         return {
-            "name": original_func.__name__,
+            "name": getattr(func, "__toolops_name__", original_func.__name__),
             "description": doc,
             "inputSchema": {
                 "type": "object",

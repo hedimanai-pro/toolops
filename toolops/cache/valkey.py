@@ -3,7 +3,7 @@ Name: valkey.py
 
 Description: Valkey and Redis persistent cache backends for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -18,7 +18,14 @@ import asyncio
 import json
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags, _now
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _ensure_json_safe,
+    _normalise_tags,
+    _now,
+)
 
 
 class ValkeyCache(CacheBackend, TaggedCacheMixin):
@@ -89,11 +96,11 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
             if self._client is not None:
                 return
             if self._url:
-                self._client = aioredis.from_url(
+                client = aioredis.from_url(
                     self._url, decode_responses=True, **self._kwargs
                 )
             else:
-                self._client = aioredis.Redis(
+                client = aioredis.Redis(
                     host=self._host,
                     port=self._port,
                     db=self._db,
@@ -102,16 +109,19 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                     **self._kwargs,
                 )
             # Verify connectivity
-            await self._client.ping()
+            try:
+                await client.ping()
+            except BaseException:
+                await client.aclose()
+                raise
+            self._client = client
 
     async def _ensure_client(self) -> Any:
         """Ensure connection is established and return client."""
         if self._closed:
             raise RuntimeError(f"{self.__class__.__name__} is closed.")
         if self._client is None:
-            async with self._lock:
-                if self._client is None:
-                    await self.connect()
+            await self.connect()
         return self._client
 
     async def get_entry(
@@ -190,6 +200,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         client = await self._ensure_client()
+        _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
 
         cache_key = f"toolops:cache:{key}"
@@ -204,7 +215,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                     await client.srem(f"toolops:tag:{tag}", key)
 
             # 2. Write key payload
-            await client.set(cache_key, json.dumps(entry.payload(), default=str), ex=ex)
+            await client.set(cache_key, json.dumps(entry.payload()), ex=ex)
 
             # 3. Add to new tag sets
             if entry.tags:

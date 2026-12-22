@@ -72,3 +72,47 @@ async def test_request_coalescer_cleans_up_after_finish():
     # Second execution should run again
     await coalescer.execute("k1", task)
     assert "k1" not in coalescer._pending
+
+
+@pytest.mark.asyncio
+async def test_f001_ac6_followers_survive_leader_cancellation():
+    """F-001.AC6: cancelling the first caller does not affect the others."""
+    coalescer = RequestCoalescer()
+    calls = 0
+
+    async def task():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        return "ok"
+
+    leader = asyncio.create_task(coalescer.execute("k", task))
+    await asyncio.sleep(0)
+    follower = asyncio.create_task(coalescer.execute("k", task))
+    await asyncio.sleep(0)
+    leader.cancel()
+
+    assert await asyncio.wait_for(follower, 2) == "ok"
+    assert leader.cancelled()
+    assert calls == 1
+    assert not coalescer._pending
+
+
+@pytest.mark.asyncio
+async def test_f001_ac6_execution_stops_when_every_caller_is_cancelled():
+    """F-001.AC6: no orphan execution remains once nobody is waiting."""
+    coalescer = RequestCoalescer()
+    finished = False
+
+    async def task():
+        nonlocal finished
+        await asyncio.sleep(0.02)
+        finished = True
+
+    only = asyncio.create_task(coalescer.execute("k", task))
+    await asyncio.sleep(0.005)
+    only.cancel()
+    await asyncio.sleep(0.05)
+
+    assert not finished
+    assert not coalescer._pending

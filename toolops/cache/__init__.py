@@ -3,7 +3,7 @@ Name: __init__.py
 
 Description: Initialization for ToolOps cache package. Exposes all cache backends and manager.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -87,6 +87,18 @@ class CacheManager:
             Backend instance.
         """
         return self._resolve(name)
+
+    def is_semantic(self, name: str) -> bool:
+        """
+        Check if a backend matches keys by meaning.
+
+        Args:
+            name: Backend name.
+
+        Returns:
+            True for a registered semantic backend.
+        """
+        return bool(getattr(self._backends.get(name), "semantic", False))
 
     async def get(self, name: str, key: str) -> Any | None:
         """

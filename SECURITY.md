@@ -4,9 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| 0.2.x | ✅ Active development |
-| 0.1.x | ✅ Critical fixes only |
-| < 0.1.0 | ❌ No longer supported |
+| 1.1.x | ✅ Active development |
+| < 1.1.0 | ❌ Upgrade required, see the known issues below |
 
 ## Reporting a Vulnerability
 
@@ -46,6 +45,11 @@ Include in your report:
 
 - **Cache key leakage (pre-v0.2.0):** Cache keys were generated from plaintext argument serialization. In v0.2.0, all cache keys are SHA-256 hashed.
 - **Log parameter exposure (pre-v0.2.0):** Tool arguments were logged in plaintext. In v0.2.0, sensitive parameters are masked automatically.
+- **Log parameter exposure (v0.2.0 to v1.0.0):** Automatic masking was documented but not applied. Fixed in v1.1.0. Review the logs produced by these versions and rotate any exposed credential.
+- **Shared cache entries (v0.2.0 to v1.0.0):** Parameters listed in `sensitive_params` were ignored by the cache key, so a result could be served to another credential. Fixed in v1.1.0.
+- **Same-name tools (up to v1.0.0):** Tools with the same name in different modules shared their cache entries. Fixed in v1.1.0.
+- **Semantic cache content:** `SemanticCache` keeps the question text in process memory and sends it to the embedder. List sensitive text parameters in `sensitive_params`.
+- **Error messages:** Exception messages raised by your tools are logged as is. Do not put secrets in them.
 - **PostgreSQL tag invalidation:** Pre-v0.2.0 loaded all cache entries into memory for tag-based invalidation. Fixed in v0.2.0 with GIN index and server-side filtering.
 
 ## Attribution

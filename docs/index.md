@@ -32,7 +32,7 @@ ToolOps v1.0.0 provides a stable, batteries-included installation model and prod
 - **Security Hardening**:
   - All cache keys are now **SHA-256 hashed** to prevent data leakage.
   - Automatic masking of sensitive keywords (e.g., `token`, `password`) in structured logs.
-  - `sensitive_params` is available in all decorators to explicitly exclude fields from cache keys.
+  - `sensitive_params` is available in all decorators to mask additional fields in logs. Their values stay part of the hashed cache key, so a result is never shared between two credentials. If you set `cache_key_params`, include them there.
 - **Docker Environment**: Quick local setup via `docker-compose up -d` with a pre-configured PostgreSQL instance.
 
 ---

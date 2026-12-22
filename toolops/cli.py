@@ -3,7 +3,7 @@ Name: cli.py
 
 Description: Command line interface for ToolOps SDK.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -243,6 +243,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Module path like package.module:setup_toolops",
     )
 
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {_toolops_version()}"
+    )
+
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("doctor", help="Inspect runtime and backend readiness")
@@ -317,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         argv: Optional argument list.
 
     Returns:
-        Exit code.
+        Exit code, 1 when doctor cannot connect to a backend.
     """
 
     parser = build_parser()
@@ -329,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
 
     else:
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
+
+    if args.command == "doctor" and "connect_errors" in result:
+        return 1
 
     return 0
 

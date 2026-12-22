@@ -16,7 +16,7 @@
 [![Version PyPI](https://img.shields.io/pypi/v/toolops.svg?color=2C7BB6&style=for-the-badge)](https://pypi.org/project/toolops/)
 [![Python](https://img.shields.io/pypi/pyversions/toolops.svg?color=D4A017&style=for-the-badge)](https://pypi.org/project/toolops/)
 [![Tests](https://img.shields.io/badge/tests-passing-success.svg?style=for-the-badge)](https://github.com/hedimanai-pro/toolops/actions)
-[![Couverture](https://img.shields.io/badge/coverage-100%25-success.svg?style=for-the-badge)](https://github.com/hedimanai-pro/toolops)
+[![Couverture](https://img.shields.io/badge/coverage-80%25%2B-success.svg?style=for-the-badge)](https://github.com/hedimanai-pro/toolops)
 [![Téléchargements PyPI](https://img.shields.io/pypi/dm/toolops.svg?color=2C7BB6&style=for-the-badge)](https://pypi.org/project/toolops/)
 [![Licence](https://img.shields.io/badge/license-Apache%202.0-2C7BB6.svg?style=for-the-badge)](../LICENSE)
 [![Étoiles GitHub](https://img.shields.io/github/stars/hedimanai-pro/toolops.svg?color=D4A017&style=for-the-badge)](https://github.com/hedimanai-pro/toolops)
@@ -229,7 +229,7 @@ configure_opentelemetry(tracer)
 metrics_string = prometheus_metrics()
 ```
 
-Les principales métriques exposées incluent `toolops_cache_hits_total`, `toolops_tool_latency_seconds`, et `toolops_circuit_opens_total`.
+Les principales métriques exposées incluent `toolops_cache_hits_total`, `toolops_tool_duration_seconds`, et `toolops_circuit_state`.
 
 ---
 

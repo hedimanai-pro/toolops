@@ -6,7 +6,7 @@ Description: Middleware pipeline architecture for ToolOps decorators.
               coalescing, logging) from the monolithic @tool decorator into
               independent, testable, composable middlewares.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -18,7 +18,10 @@ Note: This project is open source for knowledge sharing
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import inspect
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -57,6 +60,7 @@ class ToolContext:
     breaker: CircuitBreaker | None = None
     kwargs: dict[str, Any] = field(default_factory=dict)
     result_recorded: bool = False
+    log_params: dict[str, Any] = field(default_factory=dict)  # already masked
 
 
 class Middleware(ABC):
@@ -145,7 +149,9 @@ class LoggingMiddleware(Middleware):
 
     async def process(self, ctx: ToolContext, call_next: Callable[[], Any]) -> Any:
         ctx.start = time.monotonic()
-        logger.info("tool_start", tool=ctx.tool_name, tags=ctx.tags, params=ctx.kwargs)
+        logger.info(
+            "tool_start", tool=ctx.tool_name, tags=ctx.tags, params=ctx.log_params
+        )
         metrics.record_tool_start(tool=ctx.tool_name, cache=ctx.cache_backend)
 
         try:
@@ -168,9 +174,23 @@ class LoggingMiddleware(Middleware):
                 )
             return result
 
-        except Exception:
+        except Exception as exc:
             ms = (time.monotonic() - ctx.start) * 1000
-            logger.error("tool_failed", tool=ctx.tool_name, duration_ms=round(ms, 2))
+            logger.error(
+                "tool_failed",
+                tool=ctx.tool_name,
+                duration_ms=round(ms, 2),
+                reason=str(exc),
+            )
+            # With a fallback, FallbackMiddleware records the final status
+            if ctx.fallback is None:
+                metrics.record_tool_result(
+                    tool=ctx.tool_name,
+                    status="failed",
+                    duration_s=time.monotonic() - ctx.start,
+                    cache=ctx.cache_backend,
+                    cached=False,
+                )
             raise
 
 
@@ -280,8 +300,15 @@ class RetryMiddleware(Middleware):
         for attempt in range(ctx.retry_count + 1):
             try:
                 return await call_next()
+
+            except CircuitOpenError:
+                raise
+
             except Exception as exc:
                 last_error = exc
+                if attempt == ctx.retry_count:
+                    break
+
                 logger.warning(
                     "tool_retry",
                     tool=ctx.tool_name,
@@ -290,8 +317,7 @@ class RetryMiddleware(Middleware):
                     reason=str(exc),
                 )
                 metrics.record_retry(tool=ctx.tool_name)
-                if attempt < ctx.retry_count:
-                    await asyncio.sleep(ctx.retry_delay * (2**attempt))
+                await asyncio.sleep(ctx.retry_delay * (2**attempt))
 
         # All retries exhausted -- propagate the original exception
         assert last_error is not None
@@ -301,8 +327,8 @@ class RetryMiddleware(Middleware):
 class CircuitBreakerMiddleware(Middleware):
     """Circuit breaker protection around tool execution.
 
-    Positioned AFTER RetryMiddleware so that only failures that survive
-    all retries count toward the circuit breaker threshold.
+    Wraps RetryMiddleware so that only failures that survive all retries
+    count toward the threshold, and so that an open circuit blocks retries.
     """
 
     async def process(self, ctx: ToolContext, call_next: Callable[[], Any]) -> Any:
@@ -320,28 +346,7 @@ class CircuitBreakerMiddleware(Middleware):
             )
             metrics.record_circuit_state(tool=ctx.tool_name, state="open")
 
-            # Serve stale cache if circuit is open
-            if ctx.stale_if_error and ctx.stale_entry is not None:
-                logger.warning(
-                    "cache_stale_served",
-                    tool=ctx.tool_name,
-                    cache=ctx.cache_backend,
-                    reason="circuit_open",
-                )
-                metrics.record_cache_hit(
-                    tool=ctx.tool_name,
-                    cache=ctx.cache_backend or "none",
-                    hit_kind="stale",
-                )
-                metrics.record_tool_result(
-                    tool=ctx.tool_name,
-                    status="stale",
-                    duration_s=time.monotonic() - ctx.start,
-                    cache=ctx.cache_backend,
-                    cached=True,
-                )
-                return ctx.stale_entry.value
-
+            # CacheMiddleware serves the stale entry, if any
             raise
 
         try:
@@ -375,11 +380,80 @@ class CoalescingMiddleware(Middleware):
         return await self._coalescer.execute(ctx.key, lambda: call_next())
 
 
+async def _run_in_thread(func: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    """
+    Run a blocking function in a daemon thread.
+
+    Unlike asyncio.to_thread, a timed-out call does not delay loop shutdown.
+    The thread itself cannot be killed and ends with the function.
+
+    Args:
+        func: Blocking function.
+        kwargs: Function arguments.
+
+    Returns:
+        Function result.
+    """
+
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[Any] = loop.create_future()
+    context = contextvars.copy_context()
+
+    def deliver(result: Any, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def target() -> None:
+        result, error = None, None
+        try:
+            result = context.run(func, **kwargs)
+        except BaseException as exc:
+            error = exc
+
+        # The loop may already be closed when the call has timed out
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(deliver, result, error)
+
+    threading.Thread(target=target, name="toolops-sync-tool", daemon=True).start()
+    return await future
+
+
 class ToolExecutor:
     """Orchestrates middleware execution in a pipeline."""
 
     def __init__(self, middlewares: list[Middleware]) -> None:
         self._middlewares = middlewares
+
+    async def _call_tool(self, ctx: ToolContext, func: Callable[..., Any]) -> Any:
+        """
+        Call the user function, within the timeout if there is one.
+
+        Args:
+            ctx: Tool execution context.
+            func: The user\'s tool function.
+
+        Returns:
+            Tool execution result.
+        """
+
+        if not ctx.timeout:
+            result = func(**ctx.kwargs)
+            return await result if inspect.isawaitable(result) else result
+
+        if inspect.iscoroutinefunction(func):
+            return await asyncio.wait_for(func(**ctx.kwargs), timeout=ctx.timeout)
+
+        result = await asyncio.wait_for(
+            _run_in_thread(func, ctx.kwargs), timeout=ctx.timeout
+        )
+        if inspect.isawaitable(result):
+            return await asyncio.wait_for(result, timeout=ctx.timeout)
+
+        return result
 
     async def execute(self, ctx: ToolContext, func: Callable[..., Any]) -> Any:
         """
@@ -393,34 +467,24 @@ class ToolExecutor:
             Tool execution result.
         """
 
-        index = 0
-
-        async def call_next() -> Any:
-            nonlocal index
+        async def run_from(index: int) -> Any:
             if index < len(self._middlewares):
-                mw = self._middlewares[index]
-                index += 1
-                return await mw.process(ctx, call_next)
+                # Each layer keeps its own position, so a retry replays the rest
+                return await self._middlewares[index].process(
+                    ctx, lambda: run_from(index + 1)
+                )
 
-            # Final layer: call the user\'s function
-            result = func(**ctx.kwargs)
-            if inspect.isawaitable(result):
-                if ctx.timeout:
-                    return await asyncio.wait_for(result, timeout=ctx.timeout)
+            return await self._call_tool(ctx, func)
 
-                return await result
-
-            return result
-
-        return await call_next()
+        return await run_from(0)
 
 
 DEFAULT_PIPELINE: list[type[Middleware]] = [
     FallbackMiddleware,  # 1st: catch all errors from upstream
     LoggingMiddleware,  # 2nd: log every call
     CacheMiddleware,  # 3rd: cache lookup / write
-    RetryMiddleware,  # 4th: retry with backoff
-    CircuitBreakerMiddleware,  # 5th: count failures after retries
+    CircuitBreakerMiddleware,  # 4th: count failures after retries
+    RetryMiddleware,  # 5th: retry with backoff
     CoalescingMiddleware,  # 6th: dedup right before execution
 ]
 

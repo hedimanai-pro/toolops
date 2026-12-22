@@ -12,6 +12,7 @@ LinkedIn: https://www.linkedin.com/in/hedimanai
 Note: This project is open source for knowledge sharing
 """
 
+import asyncio
 import json
 import os
 import sys
@@ -35,6 +36,7 @@ from toolops.cache import (
     ValkeyCache,
 )
 from toolops.cache.base import _now
+from toolops.cache.mysql import parse_mysql_dsn
 
 
 @pytest.mark.asyncio
@@ -599,3 +601,99 @@ async def test_all_backends_lifecycle_and_closed_errors():
         await sem.get("k")
     with pytest.raises(RuntimeError, match="closed"):
         await sem.set("k", "v", 60)
+
+
+@pytest.mark.asyncio
+async def test_f001_ac9_sqlite_connects_on_first_use(tmp_path):
+    """F-001.AC9: SQLite connects by itself, even under concurrent calls."""
+    cache = SQLiteCache(str(tmp_path / "cache.db"))
+
+    await asyncio.wait_for(
+        asyncio.gather(*[cache.set(f"k{i}", i, ttl=60) for i in range(5)]), 5
+    )
+    assert await cache.get("k3") == 3
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_f001_ac9_valkey_connects_on_first_use(monkeypatch):
+    """F-001.AC9: Valkey and Redis connect by themselves without blocking."""
+    client = AsyncMock()
+    client.get.return_value = None
+    monkeypatch.setattr("redis.asyncio.Redis", MagicMock(return_value=client))
+
+    for backend in (ValkeyCache(), RedisCache()):
+        assert await asyncio.wait_for(backend.get("k"), 5) is None
+    assert client.ping.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_f001_ac9_postgres_connects_on_first_use(monkeypatch):
+    """F-001.AC9: Postgres connects by itself on first use."""
+    conn = AsyncMock()
+    conn.fetchrow.return_value = None
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=None)
+    create_pool = AsyncMock(return_value=pool)
+    monkeypatch.setattr("asyncpg.create_pool", create_pool)
+
+    cache = PostgresCache("postgresql://localhost/db")
+    await asyncio.gather(cache.get("a"), cache.get("b"))
+    create_pool.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_f001_ac12_cached_value_is_isolated_from_callers():
+    """F-001.AC12: mutating a value never alters the cached copy."""
+    embedder = AsyncMock()
+    embedder.embed.return_value = [1.0, 0.0]
+
+    for cache in (MemoryCache(), SemanticCache(embedder)):
+        source = {"n": [1]}
+        await cache.set("k", source, ttl=60)
+        source["n"].append(2)
+        (await cache.get("k"))["n"].append(3)
+        entry = await cache.get_entry("k")
+        entry.value["n"].append(4)
+        assert await cache.get("k") == {"n": [1]}
+
+
+@pytest.mark.asyncio
+async def test_f001_ac13_memory_cache_is_bounded():
+    """F-001.AC13: expired entries leave first, then the oldest ones."""
+    cache = MemoryCache(max_entries=3)
+    await cache.set("a", 1, ttl=60, tags=["t"])
+    await cache.set("expired", 1, ttl=-1)
+    await cache.set("b", 1, ttl=60)
+    await cache.set("c", 1, ttl=60)
+    assert set(cache._store) == {"a", "b", "c"}
+
+    await cache.set("a", 2, ttl=60)
+    await cache.set("d", 1, ttl=60)
+    assert set(cache._store) == {"a", "c", "d"}
+
+    with pytest.raises(ValueError, match="max_entries"):
+        MemoryCache(max_entries=0)
+
+
+@pytest.mark.asyncio
+async def test_f001_ac14_file_cache_ignores_invalid_files(tmp_path):
+    """F-001.AC14: a JSON file that is not a cache entry is skipped."""
+    cache = FileCache(str(tmp_path))
+    await cache.set("k", "v", ttl=60, tags=["t"])
+    (tmp_path / "list.json").write_text("[1]", encoding="utf-8")
+    cache._path("bad").write_text("[1]", encoding="utf-8")
+
+    assert (await cache.stats())["files"] == 1
+    assert await cache.get("bad") is None
+    assert await cache.invalidate_tags(["t"]) == 1
+
+
+def test_f001_ac16_mysql_dsn_decodes_credentials():
+    """F-001.AC16: percent-encoded DSN parts are decoded."""
+    params = parse_mysql_dsn("mysql://us%40er:p%40s%2Fs@db:3307/my%20app")
+
+    assert params["user"] == "us@er"
+    assert params["password"] == "p@s/s"
+    assert params["db"] == "my app"

@@ -3,7 +3,7 @@ Name: base.py
 
 Description: Base abstractions, interfaces, and utilities for ToolOps cache backends.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -14,6 +14,8 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import copy
+import json
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
@@ -58,6 +60,41 @@ def _normalise_tags(tags: Iterable[str] | None) -> list[str]:
     if not tags:
         return []
     return sorted({str(tag) for tag in tags if str(tag).strip()})
+
+
+def _isolate(value: Any) -> Any:
+    """
+    Copy a value so that callers cannot alter the cached one.
+
+    Args:
+        value: Value entering or leaving an in-memory cache.
+
+    Returns:
+        Deep copy, or the value itself when it cannot be copied.
+    """
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
+def _ensure_json_safe(value: Any) -> None:
+    """
+    Check that JSON restores a value unchanged.
+
+    Args:
+        value: Value to store in a persistent cache.
+
+    Raises:
+        TypeError: If the value would be lost or altered by JSON.
+    """
+    try:
+        restored = json.loads(json.dumps(value))
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"Value is not JSON serializable: {exc}") from exc
+
+    if restored != value:
+        raise TypeError("Value would be altered by JSON serialization.")
 
 
 @dataclass
@@ -282,6 +319,9 @@ class TaggedCacheMixin:
 
 class CacheBackend(ABC):
     """Abstract base class for cache backends."""
+
+    # True when keys must carry the question text instead of a full hash
+    semantic: bool = False
 
     async def connect(self) -> None:
         """Establish connections to the backend store."""

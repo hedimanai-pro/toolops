@@ -3,7 +3,7 @@ Name: __init__.py
 
 Description: ToolOps public API exports.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -39,7 +39,7 @@ from toolops.middlewares import (
 )
 from toolops.observability import configure_opentelemetry, prometheus_metrics
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     # Decorators

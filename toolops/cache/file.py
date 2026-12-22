@@ -3,7 +3,7 @@ Name: file.py
 
 Description: File-system based cache backend for ToolOps SDK.
 
-Last_updated: 2026-05-30
+Last_updated: 2026-12-22
 
 Updated_by: Antigravity
 Github: https://github.com/hedimanai-pro
@@ -19,7 +19,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .base import CacheBackend, CacheEntry, TaggedCacheMixin, _normalise_tags, _now
+from .base import (
+    CacheBackend,
+    CacheEntry,
+    TaggedCacheMixin,
+    _ensure_json_safe,
+    _normalise_tags,
+    _now,
+)
 
 
 class FileCache(CacheBackend, TaggedCacheMixin):
@@ -65,6 +72,23 @@ class FileCache(CacheBackend, TaggedCacheMixin):
         safe = hashlib.md5(key.encode("utf-8")).hexdigest()
         return self._dir / f"{safe}.json"
 
+    def _read_payload(self, path: Path) -> dict[str, Any] | None:
+        """
+        Read a cache file.
+
+        Args:
+            path: Cache file path.
+
+        Returns:
+            Payload, or None if the file is not a valid cache entry.
+        """
+        try:
+            with path.open(encoding="utf-8") as f:
+                payload = json.load(f)
+        except (ValueError, OSError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def _load_entry(self, key: str) -> CacheEntry | None:
         """
         Load entry from file.
@@ -77,13 +101,8 @@ class FileCache(CacheBackend, TaggedCacheMixin):
         """
         self._check_closed()
         path = self._path(key)
-        if not path.exists():
-            return None
-
-        try:
-            with path.open(encoding="utf-8") as f:
-                payload = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        payload = self._read_payload(path)
+        if payload is None:
             return None
 
         entry = CacheEntry.from_payload(key, payload)
@@ -155,9 +174,10 @@ class FileCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         self._check_closed()
+        _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
         with self._path(key).open("w", encoding="utf-8") as f:
-            json.dump(entry.payload(), f, default=str)
+            json.dump(entry.payload(), f)
         self._sets += 1
 
     async def delete(self, key: str) -> None:
@@ -190,10 +210,8 @@ class FileCache(CacheBackend, TaggedCacheMixin):
         wanted = _normalise_tags(tags)
         count = 0
         for file in self._dir.glob("*.json"):
-            try:
-                with file.open(encoding="utf-8") as f:
-                    payload = json.load(f)
-            except (json.JSONDecodeError, OSError):
+            payload = self._read_payload(file)
+            if payload is None:
                 continue
             entry = CacheEntry.from_payload(str(payload.get("key", file.stem)), payload)
             if entry.is_expired():
@@ -235,10 +253,8 @@ class FileCache(CacheBackend, TaggedCacheMixin):
         now = _now()
 
         for file in self._dir.glob("*.json"):
-            try:
-                with file.open(encoding="utf-8") as f:
-                    payload = json.load(f)
-            except (json.JSONDecodeError, OSError):
+            payload = self._read_payload(file)
+            if payload is None:
                 continue
 
             entry = CacheEntry.from_payload(str(payload.get("key", file.stem)), payload)

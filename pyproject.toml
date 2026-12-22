@@ -3,7 +3,7 @@
 # Description: ToolOps package configuration — PEP 621 compliant.
 #              Unified build system. setup.py removed in v0.2.0.
 #
-# Last_updated: 2026-05-30
+# Last_updated: 2026-12-22
 #
 # Updated_by: Hedi Manai
 # Github: https://github.com/hedimanai-pro
@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "toolops"
-version = "1.0.0"
+version = "1.1.0"
 description = "The Industrial-Grade Resilience & Efficiency Layer for AI Agent Tools"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -89,6 +89,9 @@ Changelog = "https://github.com/hedimanai-pro/toolops/blob/main/CHANGELOG.md"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["toolops*"]
+
+[tool.setuptools.package-data]
+toolops = ["py.typed"]
 
 [tool.black]
 line-length = 88
