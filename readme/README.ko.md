@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 벤치마크 및 영향
-- 시맨틱 캐싱을 통해 **LLM 호출 90% 감소**.
+- 시맨틱 캐싱을 통해 **LLM 호출 감소**: 의미가 같은 질문은 캐시된 답변을 재사용합니다.
 - 도구 실행당 **오버헤드 5ms 미만**.
 - 핵심 비즈니스 로직의 **코드 변경 0**.
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 모든 에이전트 개발자는 데모에서 프로덕션 환경으로 넘어갈 때 벽에 부딪힙니다. ToolOps와 표준 대안들의 비교는 다음과 같습니다:
 
-| 기능 | 표준 `@lru_cache` | 프레임워크 네이티브 | 🚀 ToolOps v1.0.0 |
+| 기능 | 표준 `@lru_cache` | 프레임워크 네이티브 | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **네이티브 Async / `await` 지원** | ❌ | ✅ | ✅ 네이티브 |
 | **시맨틱(의미 인식) 캐시** | ❌ | ⚠️ 기본적 | ✅ 고급 임베딩 |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. 아키텍처 및 보안 (v1.0.0)
+### 3. 아키텍처 및 보안
 
-ToolOps v1.0.0은 엔터프라이즈급 아키텍처를 도입했습니다:
+ToolOps은 엔터프라이즈급 아키텍처를 도입했습니다:
 
 - **미들웨어 파이프라인**: 모놀리식 데코레이터가 구성 가능한 파이프라인(`Logging`, `Cache`, `CircuitBreaker`, `Retry`, `Coalescing`, `Fallback`)으로 리팩터링되었습니다.
-- **SHA-256 캐시 키 해싱**: 모든 캐시 키는 엄격하게 해시 처리됩니다. 캐시 저장소에는 민감한 데이터(토큰, 개인정보 등)가 노출되지 않습니다.
+- **SHA-256 캐시 키 해싱**: 영구 캐시의 키는 해시 처리되어 인수(토큰, 개인정보 등)를 노출하지 않습니다. 도구 결과는 암호화되지 않은 상태로 저장되며, `SemanticCache`는 질문 텍스트를 메모리에 보관합니다.
 - **자동 매개변수 마스킹**: 민감한 키워드(`token`, `password`, `secret` 등)가 포함된 도구 인수는 구조화된 로그에서 `***MASKED***`로 자동 마스킹됩니다.
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "연구 데이터를 가져오고 캐시합니다."
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOps는 캐시 인프라를 관리할 수 있는 명령줄 도구(CLI)와 함
 
 ```bash
 # 등록된 모든 백엔드의 상태 확인
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # 앱의 실시간 캐시 통계 확인
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # 특정 백엔드의 캐시 삭제
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---

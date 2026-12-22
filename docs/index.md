@@ -24,13 +24,13 @@ Every production AI agent eventually faces the same problems:
 
 ---
 
-## v1.0.0 Highlights (Stable Default Install)
+## Highlights
 
-ToolOps v1.0.0 provides a stable, batteries-included installation model and production-grade architecture:
+ToolOps provides a stable, batteries-included installation model and production-grade architecture:
 - **Single Install Command**: `pip install toolops` installs the supported cache backends, database drivers, semantic caching, OpenAI embeddings, and telemetry libraries by default.
 - **Middleware Pipeline**: Decorators run through a modular, composable pipeline (`LoggingMiddleware`, `CacheMiddleware`, `CircuitBreakerMiddleware`, etc.).
 - **Security Hardening**:
-  - All cache keys are now **SHA-256 hashed** to prevent data leakage.
+  - Persistent cache keys are **SHA-256 hashed** to prevent data leakage. Tool results are stored unencrypted.
   - Automatic masking of sensitive keywords (e.g., `token`, `password`) in structured logs.
   - `sensitive_params` is available in all decorators to mask additional fields in logs. Their values stay part of the hashed cache key, so a result is never shared between two credentials. If you set `cache_key_params`, include them there.
 - **Docker Environment**: Quick local setup via `docker-compose up -d` with a pre-configured PostgreSQL instance.
@@ -133,10 +133,10 @@ ToolOps includes a command-line tool to inspect and manage your tool infrastruct
 toolops --help
 
 # Check system health and backend readiness
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # View real-time cache statistics
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 ```
 
 ---

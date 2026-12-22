@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 ベンチマークと影響 (Benchmarks & Impact)
-- セマンティックキャッシュによる**LLM呼び出しの90%削減**。
+- セマンティックキャッシュによる**LLM呼び出しの削減**：同じ意味の質問にはキャッシュ済みの回答を再利用します。
 - ツール実行あたりの**オーバーヘッド <5ms**。
 - コアビジネスロジックの**コード変更ゼロ (0)**。
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 すべてのエージェント開発者は、デモから本番環境へ移行する際に壁にぶつかります。ToolOpsと標準的な代替手段の比較は以下の通りです。
 
-| 機能 | 標準 `@lru_cache` | フレームワークネイティブ | 🚀 ToolOps v1.0.0 |
+| 機能 | 標準 `@lru_cache` | フレームワークネイティブ | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **ネイティブ Async / `await` サポート** | ❌ | ✅ | ✅ ネイティブサポート |
 | **セマンティックキャッシュ (意味に基づくキャッシュ)** | ❌ | ⚠️ 基本的 | ✅ 高度なエンベディング |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. アーキテクチャとセキュリティ (v1.0.0)
+### 3. アーキテクチャとセキュリティ
 
-ToolOps v1.0.0では、エンタープライズグレードのアーキテクチャが導入されています。
+ToolOpsでは、エンタープライズグレードのアーキテクチャが導入されています。
 
 - **ミドルウェア・パイプライン**：モノリシックなデコレータが、構成可能なパイプライン（ロギング、キャッシュ、サーキットブレーカー、再試行、合体、フォールバック）にリファクタリングされました。
-- **SHA-256 キャッシュキーのハッシュ化**：すべてのキャッシュキーは厳密にハッシュ化されます。トークンや個人を特定できる情報（PII）などの機密データがキャッシュストアに公開されることはありません。
+- **SHA-256 キャッシュキーのハッシュ化**：永続キャッシュのキーはハッシュ化され、引数（トークンやPII）は公開されません。ツールの結果は暗号化されずに保存され、`SemanticCache` は質問文をメモリに保持します。
 - **パラメータの自動マスキング**：機密キーワード（`token`、`password`、`secret` など）を含むツール引数は、構造化ログ内で自動的に `***MASKED***` としてマスクされます。
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "調査データを取得してキャッシュする。"
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOpsには、キャッシュインフラストラクチャを管理するた�
 
 ```bash
 # 登録されているすべてのバックエンドの正常性を確認する
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # アプリのリアルタイムのキャッシュ統計を表示する
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # 特定のバックエンドのキャッシュをクリアする
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---

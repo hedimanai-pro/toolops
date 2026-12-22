@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 性能基准与影响
-- 通过语义缓存（Semantic Caching），**大语言模型（LLM）调用减少 90%**。
+- 通过语义缓存（Semantic Caching）**减少大语言模型（LLM）调用**：含义相同的问题会复用已缓存的答案。
 - 每次工具执行的**额外开销 <5ms**。
 - 您的核心业务逻辑**代码 0 更改**。
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 每位智能体开发者在从演示阶段走向生产环境时都会遇到瓶颈。以下是 ToolOps 与标准替代方案的对比：
 
-| 功能特性 | 标准 `@lru_cache` | 框架原生 | 🚀 ToolOps v1.0.0 |
+| 功能特性 | 标准 `@lru_cache` | 框架原生 | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **原生 Async / `await` 支持** | ❌ | ✅ | ✅ 原生支持 |
 | **语义缓存 (基于含义感知)** | ❌ | ⚠️ 基础版 | ✅ 高级词向量 |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. 架构与安全性 (v1.0.0)
+### 3. 架构与安全性
 
-ToolOps v1.0.0 引入了企业级架构：
+ToolOps 引入了企业级架构：
 
 - **中间件流水线 (Middleware Pipeline)**：原本的单体装饰器已重构为可组合的流水线（日志记录、缓存、熔断器、重试、请求合并、降级）。
-- **SHA-256 缓存键哈希**：所有缓存键都经过严格的哈希处理。缓存存储中不会暴露任何敏感数据（令牌、PII 等）。
+- **SHA-256 缓存键哈希**：持久化缓存的键经过哈希处理，不会暴露任何参数（令牌、PII 等）。工具结果以未加密形式存储，`SemanticCache` 会在内存中保留问题文本。
 - **参数自动脱敏**：在结构化日志中，包含敏感关键字（`token`、`password`、`secret` 等）的工具参数会自动被脱敏为 `***MASKED***`。
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "获取并缓存研究数据。"
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOps 附带一个命令行工具，用于管理您的缓存基础设施。
 
 ```bash
 # 检查所有已注册后端的运行状况
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # 查看应用程序的实时缓存统计信息
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # 清除特定后端的缓存
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---

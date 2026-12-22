@@ -46,7 +46,7 @@ async def ask_llm(query: str) -> str:
 ```
 
 ### 🚀 Бенчмарки и влияние
-- **Снижение количества вызовов LLM на 90%** благодаря семантическому кэшированию.
+- **Меньше вызовов LLM** благодаря семантическому кэшированию: вопросы с одинаковым смыслом используют сохранённый ответ.
 - **Накладные расходы <5 мс** на каждое выполнение инструмента.
 - **0 изменений кода** в вашей основной бизнес-логике.
 
@@ -56,7 +56,7 @@ async def ask_llm(query: str) -> str:
 
 Каждый разработчик агентов сталкивается с препятствиями при переходе от демо-версии к production. Вот как ToolOps соотносится со стандартными альтернативами:
 
-| Функция | Стандартный `@lru_cache` | Встроенный во фреймворк | 🚀 ToolOps v1.0.0 |
+| Функция | Стандартный `@lru_cache` | Встроенный во фреймворк | 🚀 ToolOps |
 | :--- | :---: | :---: | :---: |
 | **Нативная поддержка Async / `await`** | ❌ | ✅ | ✅ Нативно |
 | **Семантический кэш (по смыслу)** | ❌ | ⚠️ Базовый | ✅ Продвинутые эмбеддинги |
@@ -176,7 +176,7 @@ cache_manager.register("mysql", MySQLCache(dsn="mysql://root:secret@localhost:33
 
 
 # Semantic: vector embeddings to match by meaning, not string equality
-# Reduces LLM calls up to 90%
+# Questions with the same meaning reuse the cached answer
 embedder = SentenceTransformerEmbedder("all-MiniLM-L6-v2")
 cache_manager.register("semantic", SemanticCache(embedder=embedder, threshold=0.92))
 ```
@@ -202,12 +202,12 @@ async def get_market_data(ticker: str) -> dict:
     return await api.fetch(ticker)
 ```
 
-### 3. Архитектура и безопасность (v1.0.0)
+### 3. Архитектура и безопасность
 
-В ToolOps v1.0.0 представлена архитектура корпоративного уровня:
+В ToolOps представлена архитектура корпоративного уровня:
 
 - **Конвейер Middleware**: Монолитный декоратор был преобразован в компонуемый конвейер (`Logging`, `Cache`, `CircuitBreaker`, `Retry`, `Coalescing`, `Fallback`).
-- **Хэширование ключей кэша SHA-256**: Все ключи кэша строго хэшируются. Никакие конфиденциальные данные (токены, PII) не сохраняются в хранилищах кэша в открытом виде.
+- **Хэширование ключей кэша SHA-256**: Ключи постоянных кэшей хэшируются и не раскрывают аргументы (токены, PII). Результаты инструментов хранятся без шифрования, а `SemanticCache` держит текст вопроса в памяти.
 - **Автоматическое маскирование параметров**: Аргументы инструментов, содержащие конфиденциальные ключевые слова (`token`, `password`, `secret` и т. д.), автоматически маскируются как `***MASKED***` в структурированных логах.
 
 ---
@@ -256,7 +256,8 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "Получает и кэширует данные исследования."
 
-    @readonly(cache_backend="db", cache_ttl=3600)
+    # Without cache_key_params, the tool instance would be part of the key
+    @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)
 ```
@@ -278,13 +279,13 @@ ToolOps поставляется с инструментом командной 
 
 ```bash
 # Проверка состояния всех зарегистрированных бэкендов
-toolops doctor
+toolops --app my_app:setup_toolops doctor
 
 # Просмотр статистики кэша для приложения в реальном времени
-toolops stats --app my_app:setup_toolops
+toolops --app my_app:setup_toolops stats
 
 # Очистка кэша определенного бэкенда
-toolops clear memory --app my_app:setup_toolops
+toolops --app my_app:setup_toolops clear memory
 ```
 
 ---

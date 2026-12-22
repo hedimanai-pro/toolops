@@ -23,6 +23,7 @@ import pytest
 import toolops
 from toolops import cache_manager, prometheus_metrics, readonly, tool
 from toolops.cache import MemoryCache
+from toolops.cli import build_parser
 from toolops.observability import PrometheusMetrics
 
 ROOT = Path(__file__).parent.parent
@@ -108,3 +109,27 @@ def test_f001_ac24_documentation_matches_the_code():
     assert f"[{toolops.__version__}]" in (ROOT / "CHANGELOG.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_f002_ac1_documented_cli_commands_are_valid():
+    """F-002.AC1: every documented CLI command is accepted by the parser."""
+    documents = [
+        ROOT / "README.md",
+        ROOT / "docs" / "index.md",
+        *(ROOT / "readme").glob("*.md"),
+    ]
+
+    for document in documents:
+        text = document.read_text(encoding="utf-8")
+        commands = re.findall(r"^toolops (--app .+|doctor)$", text, re.MULTILINE)
+        assert commands, document.name
+        assert not re.search(r"^toolops [a-z].* --app", text, re.MULTILINE)
+
+        for command in commands:
+            assert build_parser().parse_args(command.split()).command
+
+
+def test_f002_ac2_documentation_makes_no_unmeasured_claim():
+    """F-002.AC2: no README promises a figure the project does not measure."""
+    for readme in [ROOT / "README.md", *(ROOT / "readme").glob("*.md")]:
+        assert "90%" not in readme.read_text(encoding="utf-8"), readme.name

@@ -5,6 +5,12 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
+## [Unreleased]
+
+### Fixed
+
+- **Documentation** — `--app` goes before the command (`toolops --app my_app:setup_toolops stats`): the documented order was rejected. The CrewAI example now caches across calls and instances. The unmeasured "90% fewer LLM calls" figure is removed, and the README states that tool results are stored unencrypted.
+
 ## [1.1.0] — 2026-12-22
 
 Upgrading is recommended for every user: this version fixes two data exposure issues. Cache keys change, so existing caches start empty.

@@ -2,7 +2,7 @@
 
 Résumé : référentiel adopté ; version corrective 1.1.0 réalisée. Aucune autre fonctionnalité planifiée.
 
-Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections).
+Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (règles et écarts), `features/F-001-reliability.md` (plan de corrections), `features/F-002-documentation.md` (correctif de documentation).
 
 ## Validations humaines (CYC-04)
 
@@ -16,3 +16,4 @@ Documents : `PROJECT.md` (quoi et pourquoi), `adr/0001-niveau-et-profils.md` (r�
 | Ordre | ID | Fonctionnalité | Objectif | Dépend de | Risque | MoSCoW | Statut |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | F-001 | Fiabilisation 1.1.0 | O1, O2 | — | Élevé | Must | Terminée |
+| 2 | F-002 | Correctif : documentation exacte | O1 | F-001 | Faible | Should | Terminée |
