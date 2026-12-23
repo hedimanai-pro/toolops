@@ -697,3 +697,128 @@ def test_f001_ac16_mysql_dsn_decodes_credentials():
     assert params["user"] == "us@er"
     assert params["password"] == "p@s/s"
     assert params["db"] == "my app"
+
+
+@pytest.mark.asyncio
+async def test_f003_ac13_expired_rows_are_removed_on_write(tmp_path):
+    """F-003.AC13: SQLite and file caches do not keep expired entries."""
+    database = str(tmp_path / "cache.db")
+    writer = SQLiteCache(database)
+    await writer.set("old", 1, ttl=-10)
+    await writer.close()
+
+    reader = SQLiteCache(database)
+    await reader.set("new", 1, ttl=60)
+    async with reader._conn.execute("SELECT key FROM toolops_cache") as cursor:
+        assert [row["key"] for row in await cursor.fetchall()] == ["new"]
+    await reader.close()
+
+    directory = tmp_path / "files"
+    await FileCache(str(directory)).set("old", 1, ttl=-10)
+    await FileCache(str(directory)).set("new", 1, ttl=60)
+    assert len(list(directory.iterdir())) == 1
+
+
+@pytest.mark.asyncio
+async def test_f003_ac13_server_databases_purge_expired_rows():
+    """F-003.AC13: Postgres and MySQL delete expired rows, at most once a minute."""
+    conn = AsyncMock()
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=None)
+    postgres = PostgresCache("postgresql://localhost/db")
+    postgres._pool = pool
+
+    cursor = AsyncMock()
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cursor)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=None)
+    mysql = MySQLCache()
+    mysql._pool = pool
+
+    for backend, execute in ((postgres, conn.execute), (mysql, cursor.execute)):
+        await backend.set("a", 1, ttl=60)
+        await backend.set("b", 2, ttl=60)
+        queries = [" ".join(call.args[0].split()) for call in execute.await_args_list]
+        purges = [
+            query
+            for query in queries
+            if query.startswith("DELETE FROM toolops_cache WHERE")
+            and "expires_at" in query
+        ]
+        assert len(purges) == 1
+
+
+@pytest.mark.asyncio
+async def test_f003_ac14_valkey_ignores_dead_keys_in_tags():
+    """F-003.AC14: expired keys are not counted, and tag sets are pruned."""
+    client = AsyncMock()
+    client.smembers.side_effect = lambda name: (
+        {"alive", "dead"} if name == "toolops:tag:t" else set()
+    )
+    client.delete.side_effect = lambda *keys: int("toolops:cache:alive" in keys)
+    client.scan.return_value = (0, ["toolops:tag:t"])
+    cache = ValkeyCache()
+    cache._client = client
+
+    assert await cache.invalidate_tags(["t"]) == 1
+
+    await cache.set("k", 1, ttl=60, tags=["t"])
+    assert "toolops:tag:t" in client.eval.await_args.args
+
+
+@pytest.mark.asyncio
+async def test_f003_ac15_file_cache_never_exposes_a_partial_file(tmp_path, monkeypatch):
+    """F-003.AC15: an interrupted write leaves the previous value readable."""
+    cache = FileCache(str(tmp_path))
+    await cache.set("k", "old", ttl=60)
+
+    def interrupted(payload, file):
+        file.write('{"value": "ne')
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("toolops.cache.file.json.dump", interrupted)
+        with pytest.raises(OSError, match="disk full"):
+            await cache.set("k", "new", ttl=60)
+
+    assert await cache.get("k") == "old"
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.asyncio
+async def test_f003_ac16_mysql_tables_are_case_sensitive(monkeypatch):
+    """F-003.AC16: keys and tags that differ by case stay distinct in MySQL."""
+    cursor = AsyncMock()
+    conn = AsyncMock()
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cursor)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=None)
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr("aiomysql.create_pool", AsyncMock(return_value=pool))
+
+    await MySQLCache().connect()
+
+    tables = [
+        call.args[0]
+        for call in cursor.execute.await_args_list
+        if "CREATE TABLE" in call.args[0]
+    ]
+    assert len(tables) == 2
+    for table in tables:
+        assert table.count("VARCHAR(255)") == table.count("COLLATE utf8mb4_bin")
+
+
+@pytest.mark.asyncio
+async def test_f003_ac24_mysql_writes_do_not_deadlock_each_other(monkeypatch):
+    """F-003.AC24: MySQL sessions avoid the gap locks behind lost writes."""
+    create_pool = AsyncMock(side_effect=ConnectionError("not needed"))
+    monkeypatch.setattr("aiomysql.create_pool", create_pool)
+
+    for options in ({}, {"init_command": "SET time_zone = '+00:00'"}):
+        with pytest.raises(ConnectionError):
+            await MySQLCache(**options).connect()
+
+    default, custom = (call.kwargs for call in create_pool.await_args_list)
+    assert "READ COMMITTED" in default["init_command"]
+    assert custom["init_command"] == "SET time_zone = '+00:00'"

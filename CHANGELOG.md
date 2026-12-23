@@ -5,6 +5,39 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
+## [1.2.0] — 2026-12-23
+
+Upgrading is recommended for every user: a decorated method could return the result of another object, such as another user's data.
+
+### Security
+
+- **Object isolation** — An argument that cannot be identified reliably (object, `self`, NumPy array, DataFrame) is no longer part of a cache key: the tool runs without cache and logs `cache_skipped`. Set `cache_key_params` to cache these calls.
+- **Log masking** — Secrets nested in lists are masked.
+
+### Changed
+
+- **Logs** go to stderr instead of stdout, which they corrupted for the CLI and MCP servers in stdio mode.
+- **`stale_if_error`** without `stale_ttl` serves the last good value for 24 hours after `cache_ttl`. It had no effect before.
+- **Generators** decorated with a cache or `coalesce=True` raise `TypeError`: the second caller received an exhausted generator.
+- **Arguments** passed twice or in excess raise `TypeError` instead of being ignored.
+- `build_cache_key` raises `TypeError` for an argument it cannot identify. Keys change for arguments that are not JSON types.
+- **MySQLCache** — New tables distinguish keys and tags that differ by case. Drop `toolops_cache_tags`, then `toolops_cache`, to recreate older tables.
+
+### Fixed
+
+- **Sync tools** share the connections of PostgresCache, ValkeyCache, RedisCache, MySQLCache and SQLiteCache across calls. Every call used to miss the cache.
+- **Threads** — `coalesce=True` and `MemoryCache` work across threads.
+- **MySQLCache** — Connects with the default authentication of MySQL 8: `cryptography` is now installed.
+- **MySQLCache** — Concurrent writes no longer deadlock: sessions use the `READ COMMITTED` isolation level, unless you pass `init_command`.
+- **SQLiteCache** — An unclosed cache no longer keeps the program running.
+- **Expired entries** are removed from SQLite, Postgres, MySQL and file caches, and from Valkey tags.
+- **FileCache** — A file is replaced in one step and never read half-written.
+- **Tools** with `*args`, positional-only parameters or dictionaries with non-text keys can be called.
+- **CLI** — `--app` finds modules in the current directory, backends are closed after each command, and invalid input gives a short error.
+- **LangChain and LlamaIndex** — Async tools can be called synchronously while a loop is running.
+- **LangGraph** — `*args` and `**kwargs` are not required in the state.
+- `tool_success` logs `cached: true` for a result served by the cache.
+
 ## [1.1.1] — 2026-12-23
 
 Documentation release: the code behaves as in 1.1.0. When upgrading from 1.0.0, read the 1.1.0 notes below.

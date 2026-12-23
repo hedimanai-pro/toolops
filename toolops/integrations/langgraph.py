@@ -3,7 +3,7 @@ Name: langgraph.py
 
 Description: LangGraph node integration for ToolOps functions.
 
-Last_updated: 2026-05-03
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -42,6 +42,9 @@ def bind_langgraph_node(
     async def node(state: dict[str, Any]) -> Any:
         kwargs: dict[str, Any] = {}
         for name, parameter in signature.parameters.items():
+            if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+                continue
+
             state_key = mapping.get(name, name)
             if state_key in state:
                 kwargs[name] = state[state_key]

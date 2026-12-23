@@ -312,3 +312,29 @@ async def test_f001_ac11_semantic_cache_isolates_tools_and_arguments():
     assert await square(3) == 9
     assert await square(3) == 9
     embedder.embed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_f003_ac9_stale_if_error_works_without_stale_ttl(monkeypatch):
+    """F-003.AC9: the last good value is served for a day by default."""
+    cache_manager.register("memory", MemoryCache())
+    clock = [1_000_000.0]
+    monkeypatch.setattr("toolops.cache.base._now", lambda: clock[0])
+    monkeypatch.setattr("toolops.cache.memory._now", lambda: clock[0])
+    available = True
+
+    @readonly(cache_ttl=60, stale_if_error=True)
+    async def price(ticker):
+        if not available:
+            raise ConnectionError("down")
+        return ticker
+
+    assert await price("A") == "A"
+    available = False
+
+    clock[0] += 60 + 86_000
+    assert await price("A") == "A"
+
+    clock[0] += 1_000
+    with pytest.raises(ConnectionError):
+        await price("A")

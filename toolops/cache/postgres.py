@@ -3,7 +3,7 @@ Name: postgres.py
 
 Description: PostgreSQL persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,7 +14,6 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 from typing import Any
@@ -22,9 +21,11 @@ from typing import Any
 from .base import (
     CacheBackend,
     CacheEntry,
+    ConnectedCacheMixin,
     TaggedCacheMixin,
     _ensure_json_safe,
     _normalise_tags,
+    _on_cache_loop,
 )
 
 _PG_INIT = """
@@ -41,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_toolops_tags
 """
 
 
-class PostgresCache(CacheBackend, TaggedCacheMixin):
+class PostgresCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
     """PostgreSQL persistent cache backend."""
 
     def __init__(self, dsn: str) -> None:
@@ -56,7 +57,6 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
-        self._lock = asyncio.Lock()
         self._closed = False
 
     def _check_closed(self) -> None:
@@ -71,6 +71,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
             await self.connect()
         return self._pool
 
+    @_on_cache_loop
     async def connect(self) -> None:
         """Establish database connection pool."""
         if self._pool is not None:
@@ -138,6 +139,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
 
         return entry
 
+    @_on_cache_loop
     async def get(self, key: str) -> Any | None:
         """
         Get value from Postgres.
@@ -155,6 +157,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         self._misses += 1
         return None
 
+    @_on_cache_loop
     async def get_entry(
         self, key: str, *, allow_stale: bool = False
     ) -> CacheEntry | None:
@@ -180,6 +183,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
 
         return None
 
+    @_on_cache_loop
     async def set(
         self,
         key: str,
@@ -218,7 +222,15 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
                 entry.tags,
             )
         self._sets += 1
+        await self._purge_if_due()
 
+    async def _purge(self) -> None:
+        """Delete expired rows."""
+        pool = await self._ensure_pool()
+        async with pool.acquire() as conn:
+            await conn.execute("DELETE FROM toolops_cache WHERE expires_at < NOW()")
+
+    @_on_cache_loop
     async def delete(self, key: str) -> None:
         """
         Delete key from Postgres.
@@ -230,12 +242,14 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM toolops_cache WHERE key = $1", key)
 
+    @_on_cache_loop
     async def clear(self) -> None:
         """Clear Postgres cache table."""
         pool = await self._ensure_pool()
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM toolops_cache")
 
+    @_on_cache_loop
     async def invalidate_tags(self, tags: list[str]) -> int:
         """
         Invalidate Postgres entries by tags using GIN index.
@@ -267,6 +281,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
 
         return total
 
+    @_on_cache_loop
     async def inspect(self, key: str) -> dict[str, Any] | None:
         """
         Inspect Postgres entry.
@@ -282,6 +297,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
             return None
         return entry.inspect()
 
+    @_on_cache_loop
     async def stats(self) -> dict[str, Any]:
         """
         Get Postgres cache stats.
@@ -305,6 +321,7 @@ class PostgresCache(CacheBackend, TaggedCacheMixin):
             "hit_rate": round(self._hits / total, 4) if total else 0.0,
         }
 
+    @_on_cache_loop
     async def close(self) -> None:
         """Close database connection pool."""
         self._closed = True

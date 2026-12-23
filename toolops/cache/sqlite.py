@@ -3,7 +3,7 @@ Name: sqlite.py
 
 Description: SQLite persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,21 +14,22 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
 from .base import (
     CacheBackend,
     CacheEntry,
+    ConnectedCacheMixin,
     TaggedCacheMixin,
     _ensure_json_safe,
     _normalise_tags,
     _now,
+    _on_cache_loop,
 )
 
 
-class SQLiteCache(CacheBackend, TaggedCacheMixin):
+class SQLiteCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
     """SQLite persistent cache backend with async thread safety."""
 
     def __init__(self, database: str = "toolops_cache.db") -> None:
@@ -43,9 +44,9 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
-        self._lock = asyncio.Lock()
         self._closed = False
 
+    @_on_cache_loop
     async def connect(self) -> None:
         """Establish database connection and initialize schemas."""
         if self._conn is not None:
@@ -62,7 +63,11 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
         async with self._lock:
             if self._conn is not None:
                 return
-            conn = await aiosqlite.connect(self._database)
+            connector = aiosqlite.connect(self._database)
+            # An unclosed connection must not keep the program alive. The
+            # connection is the thread itself before aiosqlite 0.22.
+            getattr(connector, "_thread", connector).daemon = True
+            conn = await connector
             try:
                 conn.row_factory = aiosqlite.Row
                 await conn.execute("PRAGMA journal_mode=WAL;")
@@ -107,6 +112,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             await self.connect()
         return self._conn
 
+    @_on_cache_loop
     async def get_entry(
         self, key: str, *, allow_stale: bool = False
     ) -> CacheEntry | None:
@@ -149,6 +155,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
 
         return None
 
+    @_on_cache_loop
     async def get(self, key: str) -> Any | None:
         """
         Get value from SQLite.
@@ -167,6 +174,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
         self._misses += 1
         return None
 
+    @_on_cache_loop
     async def set(
         self,
         key: str,
@@ -216,7 +224,18 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
                 )
             await conn.commit()
         self._sets += 1
+        await self._purge_if_due()
 
+    async def _purge(self) -> None:
+        """Delete expired rows."""
+        conn = await self._ensure_conn()
+        async with self._lock:
+            await conn.execute(
+                "DELETE FROM toolops_cache WHERE expires_at < ?", (_now(),)
+            )
+            await conn.commit()
+
+    @_on_cache_loop
     async def delete(self, key: str) -> None:
         """
         Delete key from SQLite.
@@ -229,6 +248,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             await conn.execute("DELETE FROM toolops_cache WHERE key = ?", (key,))
             await conn.commit()
 
+    @_on_cache_loop
     async def clear(self) -> None:
         """Clear SQLite cache tables."""
         conn = await self._ensure_conn()
@@ -236,6 +256,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             await conn.execute("DELETE FROM toolops_cache")
             await conn.commit()
 
+    @_on_cache_loop
     async def invalidate_tags(self, tags: list[str]) -> int:
         """
         Invalidate SQLite entries by tags.
@@ -264,6 +285,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             await conn.commit()
         return int(count) if count is not None else 0
 
+    @_on_cache_loop
     async def inspect(self, key: str) -> dict[str, Any] | None:
         """
         Inspect SQLite entry.
@@ -279,6 +301,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             return None
         return entry.inspect()
 
+    @_on_cache_loop
     async def stats(self) -> dict[str, Any]:
         """
         Get SQLite cache stats.
@@ -306,6 +329,7 @@ class SQLiteCache(CacheBackend, TaggedCacheMixin):
             "hit_rate": round(self._hits / total, 4) if total else 0.0,
         }
 
+    @_on_cache_loop
     async def close(self) -> None:
         """Close database connection."""
         self._closed = True

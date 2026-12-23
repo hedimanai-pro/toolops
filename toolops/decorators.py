@@ -3,7 +3,7 @@ Name: decorators.py
 
 Description: Resilience and efficiency decorators for tool execution.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -20,15 +20,89 @@ import functools
 import hashlib
 import inspect
 import json
+from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields, is_dataclass
+from datetime import date, time, timedelta
+from enum import Enum
+from numbers import Number
+from pathlib import PurePath
 from typing import Any, Callable
+from uuid import UUID
 
 from toolops.cache import cache_manager
+from toolops.logger import logger
 from toolops.middlewares import ToolContext, build_executor
 from toolops.observability import metrics
 from toolops.resilience import CircuitBreaker
 
 _circuit_breakers: dict[str, CircuitBreaker] = {}
+
+# Stale window added to the TTL when stale_if_error is used without stale_ttl.
+_DEFAULT_STALE_WINDOW = 86_400
+
+# Types whose text form always identifies the value.
+_TEXT_TYPES = (
+    date,
+    time,
+    timedelta,
+    Number,
+    UUID,
+    PurePath,
+    bytes,
+    bytearray,
+)
+
+
+def _stable(value: Any) -> Any:
+    """
+    Convert an argument to JSON data that identifies it without ambiguity.
+
+    Args:
+        value: Tool argument.
+
+    Returns:
+        JSON-compatible data, different for different values.
+
+    Raises:
+        TypeError: If the value cannot be identified, such as an object known
+            only by its memory address or an array shortened when displayed.
+    """
+
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+
+    if isinstance(value, (list, tuple)):
+        return [_stable(item) for item in value]
+
+    if isinstance(value, dict) and all(isinstance(key, str) for key in value):
+        return {key: _stable(item) for key, item in value.items()}
+
+    if isinstance(value, dict):
+        content: Any = [[_stable(key), _stable(item)] for key, item in value.items()]
+    elif isinstance(value, (set, frozenset)):
+        content = sorted((_stable(item) for item in value), key=json.dumps)
+    elif is_dataclass(value) and not isinstance(value, type):
+        declared = {f.name: getattr(value, f.name) for f in fields(value)}
+        content = _stable({**declared, **getattr(value, "__dict__", {})})
+    elif not isinstance(value, type) and callable(getattr(value, "model_dump", None)):
+        # Pydantic: model_dump() may omit or mask fields, these never do
+        content = [
+            _stable(getattr(value, attribute, None))
+            for attribute in ("__dict__", "__pydantic_extra__", "__pydantic_private__")
+        ]
+    elif isinstance(value, Enum):
+        content = [value.name, _stable(value.value)]
+    elif isinstance(value, _TEXT_TYPES):
+        content = repr(value)
+    else:
+        raise TypeError(
+            f"'{type(value).__name__}' cannot be part of a cache key. "
+            "List the parameters that identify the call in cache_key_params."
+        )
+
+    type_name = f"{type(value).__module__}.{type(value).__qualname__}"
+    return {"__type__": type_name, "value": content}
 
 
 def _cache_key(
@@ -54,14 +128,17 @@ def _cache_key(
 
     Returns:
         SHA-256 hashed key string (hex digest).
+
+    Raises:
+        TypeError: If an argument cannot be identified reliably.
     """
 
     if key_params:
-        pairs = [[p, kwargs[p]] for p in key_params if p in kwargs]
+        pairs = [[p, _stable(kwargs[p])] for p in key_params if p in kwargs]
     else:
-        pairs = [[k, v] for k, v in sorted(kwargs.items())]
+        pairs = [[k, _stable(v)] for k, v in sorted(kwargs.items())]
 
-    raw = f"{name}:{json.dumps(pairs, default=str)}"
+    raw = f"{name}:{json.dumps(pairs)}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -140,7 +217,7 @@ def _mask_sensitive_params(
 
     Any parameter whose name contains a known sensitive keyword
     has its value replaced with '***MASKED***', including in nested
-    dictionaries.
+    dictionaries and lists.
 
     Args:
         kwargs: Original tool arguments.
@@ -150,17 +227,24 @@ def _mask_sensitive_params(
         Sanitized arguments safe for logging.
     """
 
+    def mask_nested(value: Any) -> Any:
+        if isinstance(value, dict):
+            return _mask_sensitive_params(value, sensitive_params)
+        if isinstance(value, (list, tuple)):
+            return [mask_nested(item) for item in value]
+        return value
+
     masked: dict[str, Any] = {}
-    for key, value in kwargs.items():
+    for name, value in kwargs.items():
+        # JSON logs reject other key types, such as tuples
+        key = name if isinstance(name, (str, int, float)) else str(name)
         lower_key = str(key).lower()
         if key in (sensitive_params or []) or any(
             s in lower_key for s in _SENSITIVE_PARAM_NAMES
         ):
             masked[key] = "***MASKED***"
-        elif isinstance(value, dict):
-            masked[key] = _mask_sensitive_params(value, sensitive_params)
         else:
-            masked[key] = value
+            masked[key] = mask_nested(value)
     return masked
 
 
@@ -176,15 +260,38 @@ def _bind(
         kwargs: Keyword arguments.
 
     Returns:
-        Dictionary of all bound parameters, in signature order.
+        Dictionary of all bound parameters, in signature order. The values of
+        `*args` are grouped under its name.
+
+    Raises:
+        TypeError: If a positional argument is duplicated or in excess.
     """
 
-    params = list(inspect.signature(func).parameters.keys())
+    parameters = inspect.signature(func).parameters
+    params = list(parameters)
+    positional = [
+        name
+        for name, param in parameters.items()
+        if param.kind in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD)
+    ]
+    variadic = [n for n, p in parameters.items() if p.kind is p.VAR_POSITIONAL]
     merged = dict(kwargs)
 
-    for index, value in enumerate(args):
-        if index < len(params):
-            merged.setdefault(params[index], value)
+    for name, value in zip(positional, args):
+        if name in merged:
+            raise TypeError(
+                f"{func.__name__}() got multiple values for argument '{name}'"
+            )
+        merged[name] = value
+
+    extra = args[len(positional) :]
+    if extra and not variadic:
+        raise TypeError(
+            f"{func.__name__}() takes {len(positional)} positional arguments "
+            f"but {len(args)} were given"
+        )
+    if extra:
+        merged[variadic[0]] = extra
 
     ordered = {name: merged[name] for name in params if name in merged}
     return {**ordered, **merged}
@@ -231,9 +338,77 @@ def _drop_defaults(func: Callable[..., Any], kwargs: dict[str, Any]) -> dict[str
         if name not in parameters or parameters[name].default is inspect._empty:
             return False
         default = parameters[name].default
-        return json.dumps(value, default=str) == json.dumps(default, default=str)
+        try:
+            return value is default or json.dumps(_stable(value)) == json.dumps(
+                _stable(default)
+            )
+        except TypeError:
+            return False
 
     return {k: v for k, v in kwargs.items() if not is_default(k, v)}
+
+
+def _call_key(
+    func: Callable[..., Any],
+    tool_id: str,
+    kwargs: dict[str, Any],
+    *,
+    semantic: bool,
+    key_params: list[str] | None,
+    sensitive_params: list[str] | None,
+) -> str:
+    """
+    Generate the cache key of a call.
+
+    Args:
+        func: Target function.
+        tool_id: Unique tool identifier.
+        kwargs: Bound tool arguments.
+        semantic: Whether the backend matches questions by meaning.
+        key_params: Specific parameters to include.
+        sensitive_params: Parameter names never sent to the embedder.
+
+    Returns:
+        Cache key.
+
+    Raises:
+        TypeError: If an argument cannot be identified reliably.
+    """
+
+    explicit = _drop_defaults(func, kwargs)
+    if not semantic:
+        return _cache_key(tool_id, explicit, key_params)
+
+    # The question may be a default value, so text defaults are kept
+    arguments = {
+        name: value
+        for name, value in _fill_defaults(func, kwargs).items()
+        if name in explicit or isinstance(value, str)
+    }
+    return _semantic_key(tool_id, arguments, key_params, sensitive_params)
+
+
+def _run_blocking(coroutine: Coroutine[Any, Any, Any]) -> Any:
+    """
+    Run a coroutine to completion from synchronous code.
+
+    Args:
+        coroutine: Coroutine to run.
+
+    Returns:
+        Coroutine result.
+    """
+
+    try:
+        asyncio.get_running_loop()
+
+    except RuntimeError:
+        return asyncio.run(coroutine)
+
+    # Waiting on the running loop from its own thread would deadlock
+    context = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(context.run, asyncio.run, coroutine).result()
 
 
 def _resolve_cache_tags(
@@ -330,9 +505,23 @@ def tool(
 
     Returns:
         Tool decorator.
+
+    Raises:
+        TypeError: If a generator is decorated with a cache or coalescing.
     """
 
+    if stale_if_error and stale_ttl is None:
+        stale_ttl = cache_ttl + _DEFAULT_STALE_WINDOW
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        if (cache_backend or coalesce) and (
+            inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func)
+        ):
+            raise TypeError(
+                f"'{func.__name__}' is a generator: its result can be read only once, "
+                "so it cannot be cached or coalesced. Return a list instead."
+            )
+
         tool_name = name or func.__name__
         tool_id = f"{func.__module__}.{name or func.__qualname__}"
         tool_tags = tags or []
@@ -349,39 +538,44 @@ def tool(
 
         # Build the middleware pipeline for this tool (v0.2.0 — refactored from monolithic)
         _executor = build_executor()
+        is_async = asyncio.iscoroutinefunction(func)
 
-        async def _run(**kwargs: Any) -> Any:
-            if cache_backend and cache_manager.is_semantic(cache_backend):
-                key = _semantic_key(
+        async def _run(kwargs: dict[str, Any]) -> Any:
+            key: str | None = None
+            try:
+                key = _call_key(
+                    func,
                     tool_id,
-                    _fill_defaults(func, kwargs),
-                    cache_key_params,
-                    sensitive_params,
+                    kwargs,
+                    semantic=cache_manager.is_semantic(cache_backend or ""),
+                    key_params=cache_key_params,
+                    sensitive_params=sensitive_params,
                 )
-            else:
-                key = _cache_key(
-                    tool_id, _drop_defaults(func, kwargs), cache_key_params
-                )
+            except (TypeError, RecursionError) as exc:
+                if cache_backend or coalesce:
+                    logger.warning("cache_skipped", tool=tool_name, reason=str(exc))
+
             entry_tags = _resolve_cache_tags(tool_name, kwargs, cache_tags)
 
             ctx = ToolContext(
                 tool_name=tool_name,
-                cache_backend=cache_backend,
+                cache_backend=cache_backend if key else None,
                 cache_ttl=cache_ttl,
                 stale_if_error=stale_if_error,
                 stale_ttl=stale_ttl,
-                coalesce=coalesce,
+                coalesce=coalesce and key is not None,
                 timeout=timeout,
                 retry_count=retry_count,
                 retry_delay=retry_delay,
                 fallback=fallback,
                 circuit_breaker=circuit_breaker,
                 tags=tool_tags,
-                key=key,
+                key=key or "",
                 entry_tags=entry_tags,
                 breaker=breaker,
                 kwargs=kwargs,
                 log_params=_mask_sensitive_params(kwargs, sensitive_params),
+                blocking=not is_async,
             )
 
             with metrics.otel.start_span(
@@ -393,11 +587,11 @@ def tool(
             ):
                 return await _executor.execute(ctx, func)
 
-        if asyncio.iscoroutinefunction(func):
+        if is_async:
 
             @functools.wraps(func)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                return await _run(**_bind(func, args, kwargs))
+                return await _run(_bind(func, args, kwargs))
 
             async_wrapper.__toolops__ = tool_id  # type: ignore[attr-defined]
             async_wrapper.__toolops_name__ = tool_name  # type: ignore[attr-defined]
@@ -405,21 +599,7 @@ def tool(
 
         @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                loop = asyncio.get_running_loop()
-
-            except RuntimeError:
-                loop = None
-
-            if loop and loop.is_running():
-                # Waiting on the running loop from its own thread would deadlock
-                context = contextvars.copy_context()
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    return pool.submit(
-                        context.run, asyncio.run, _run(**_bind(func, args, kwargs))
-                    ).result()
-
-            return asyncio.run(_run(**_bind(func, args, kwargs)))
+            return _run_blocking(_run(_bind(func, args, kwargs)))
 
         sync_wrapper.__toolops__ = tool_id  # type: ignore[attr-defined]
         sync_wrapper.__toolops_name__ = tool_name  # type: ignore[attr-defined]

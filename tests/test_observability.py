@@ -3,7 +3,7 @@ Name: test_observability.py
 
 Description: Tests for metrics and observability providers.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,6 +14,7 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import json
 import re
 from importlib.resources import files
 from pathlib import Path
@@ -133,3 +134,31 @@ def test_f002_ac2_documentation_makes_no_unmeasured_claim():
     """F-002.AC2: no README promises a figure the project does not measure."""
     for readme in [ROOT / "README.md", *(ROOT / "readme").glob("*.md")]:
         assert "90%" not in readme.read_text(encoding="utf-8"), readme.name
+
+
+@pytest.mark.asyncio
+async def test_f003_ac21_cached_calls_are_logged_as_cached(caplog):
+    """F-003.AC21: tool_success tells whether the cache served the result."""
+    cache_manager.register("memory", MemoryCache())
+
+    @readonly()
+    async def lookup(x):
+        return x
+
+    with caplog.at_level("INFO", logger="toolops"):
+        await lookup(1)
+        await lookup(1)
+
+    events = [json.loads(record.message) for record in caplog.records]
+    assert [e["cached"] for e in events if e["event"] == "tool_success"] == [
+        False,
+        True,
+    ]
+
+
+def test_f003_ac25_mysql_authentication_dependency_is_declared():
+    """F-003.AC25: MySQL 8 default authentication works after a plain install."""
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    dependencies = project.split("\ndependencies = [")[1].split("\n]")[0]
+
+    assert '"cryptography' in dependencies

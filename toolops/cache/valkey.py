@@ -3,7 +3,7 @@ Name: valkey.py
 
 Description: Valkey and Redis persistent cache backends for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,22 +14,35 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
 from .base import (
     CacheBackend,
     CacheEntry,
+    ConnectedCacheMixin,
     TaggedCacheMixin,
     _ensure_json_safe,
     _normalise_tags,
     _now,
+    _on_cache_loop,
 )
 
+# Removes from a tag set the keys whose cache entry has expired.
+_PRUNE_TAG = """
+for _, key in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+    if redis.call('EXISTS', ARGV[1] .. key) == 0 then
+        redis.call('SREM', KEYS[1], key)
+    end
+end
+"""
 
-class ValkeyCache(CacheBackend, TaggedCacheMixin):
+
+class ValkeyCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
     """Valkey persistent cache backend with connection pooling and pipeline support."""
+
+    # Entries expire by themselves; only the tag sets need this slower scan
+    _purge_interval = 3600.0
 
     def __init__(
         self,
@@ -61,7 +74,6 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
-        self._lock = asyncio.Lock()
         self._closed = False
 
     @classmethod
@@ -78,6 +90,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
         """
         return cls(url=url, **kwargs)
 
+    @_on_cache_loop
     async def connect(self) -> None:
         """Establish connection pool and ping server."""
         if self._client is not None:
@@ -124,6 +137,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
             await self.connect()
         return self._client
 
+    @_on_cache_loop
     async def get_entry(
         self, key: str, *, allow_stale: bool = False
     ) -> CacheEntry | None:
@@ -162,6 +176,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
 
         return None
 
+    @_on_cache_loop
     async def get(self, key: str) -> Any | None:
         """
         Get value from cache.
@@ -180,6 +195,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
         self._misses += 1
         return None
 
+    @_on_cache_loop
     async def set(
         self,
         key: str,
@@ -225,7 +241,22 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                     await client.sadd(f"toolops:tag:{tag}", key)
 
         self._sets += 1
+        await self._purge_if_due()
 
+    async def _purge(self) -> None:
+        """Remove expired keys from the tag sets."""
+        client = await self._ensure_client()
+        cursor = 0
+        while True:
+            cursor, tag_keys = await client.scan(
+                cursor, match="toolops:tag:*", count=100
+            )
+            for tag_key in tag_keys:
+                await client.eval(_PRUNE_TAG, 1, tag_key, "toolops:cache:")
+            if cursor == 0:
+                break
+
+    @_on_cache_loop
     async def delete(self, key: str) -> None:
         """
         Delete key from Valkey/Redis.
@@ -244,6 +275,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                     await client.srem(f"toolops:tag:{tag}", key)
             await client.delete(cache_key, tags_key)
 
+    @_on_cache_loop
     async def clear(self) -> None:
         """Clear all toolops keys from database."""
         client = await self._ensure_client()
@@ -256,6 +288,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                 if cursor == 0:
                     break
 
+    @_on_cache_loop
     async def invalidate_tags(self, tags: list[str]) -> int:
         """
         Invalidate cache entries by tags.
@@ -285,12 +318,14 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
                             for ot in other_tags:
                                 if ot != tag:
                                     await client.srem(f"toolops:tag:{ot}", key)
-                        await client.delete(cache_key, tags_key)
-                        count += 1
+                        # An expired entry no longer counts as invalidated
+                        count += int(await client.delete(cache_key))
+                        await client.delete(tags_key)
                 await client.delete(tag_key)
 
         return count
 
+    @_on_cache_loop
     async def inspect(self, key: str) -> dict[str, Any] | None:
         """
         Inspect cache key metadata.
@@ -306,6 +341,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
             return None
         return entry.inspect()
 
+    @_on_cache_loop
     async def stats(self) -> dict[str, Any]:
         """
         Get Valkey/Redis cache statistics.
@@ -346,6 +382,7 @@ class ValkeyCache(CacheBackend, TaggedCacheMixin):
             "hit_rate": round(self._hits / total, 4) if total else 0.0,
         }
 
+    @_on_cache_loop
     async def close(self) -> None:
         """Close client connections."""
         self._closed = True

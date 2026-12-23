@@ -39,7 +39,7 @@ from toolops.middlewares import (
 )
 from toolops.observability import configure_opentelemetry, prometheus_metrics
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 __all__ = [
     # Decorators

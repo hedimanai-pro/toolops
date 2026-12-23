@@ -3,7 +3,7 @@ Name: mysql.py
 
 Description: MySQL and MariaDB persistent cache backend for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,7 +14,6 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import urllib.parse
@@ -23,10 +22,12 @@ from typing import Any
 from .base import (
     CacheBackend,
     CacheEntry,
+    ConnectedCacheMixin,
     TaggedCacheMixin,
     _ensure_json_safe,
     _normalise_tags,
     _now,
+    _on_cache_loop,
 )
 
 
@@ -52,7 +53,7 @@ def parse_mysql_dsn(dsn: str) -> dict[str, Any]:
     return kwargs
 
 
-class MySQLCache(CacheBackend, TaggedCacheMixin):
+class MySQLCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
     """MySQL and MariaDB persistent cache backend using aiomysql pool."""
 
     def __init__(
@@ -89,9 +90,9 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
-        self._lock = asyncio.Lock()
         self._closed = False
 
+    @_on_cache_loop
     async def connect(self) -> None:
         """Establish database connection pool and initialize schemas."""
         if self._pool is not None:
@@ -122,6 +123,11 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
         params.update(self._kwargs)
         # Ensure autocommit is enabled to match transaction handling
         params.setdefault("autocommit", True)
+        # The default isolation level locks gaps between rows, so concurrent
+        # writes of unrelated keys would deadlock
+        params.setdefault(
+            "init_command", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        )
 
         async with self._lock:
             if self._pool is not None:
@@ -131,7 +137,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
                 async with pool.acquire() as conn, await conn.cursor() as cur:
                     await cur.execute("""
                             CREATE TABLE IF NOT EXISTS toolops_cache (
-                                `key` VARCHAR(255) PRIMARY KEY,
+                                `key` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY,
                                 `value` LONGTEXT NOT NULL,
                                 `expires_at` TIMESTAMP NOT NULL,
                                 `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -139,8 +145,8 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
                             """)
                     await cur.execute("""
                             CREATE TABLE IF NOT EXISTS toolops_cache_tags (
-                                `cache_key` VARCHAR(255),
-                                `tag` VARCHAR(255),
+                                `cache_key` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+                                `tag` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
                                 PRIMARY KEY (`cache_key`, `tag`),
                                 FOREIGN KEY (`cache_key`) REFERENCES toolops_cache (`key`) ON DELETE CASCADE
                             )
@@ -168,6 +174,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
             await self.connect()
         return self._pool
 
+    @_on_cache_loop
     async def get_entry(
         self, key: str, *, allow_stale: bool = False
     ) -> CacheEntry | None:
@@ -212,6 +219,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
 
         return None
 
+    @_on_cache_loop
     async def get(self, key: str) -> Any | None:
         """
         Get value from MySQL.
@@ -230,6 +238,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
         self._misses += 1
         return None
 
+    @_on_cache_loop
     async def set(
         self,
         key: str,
@@ -279,7 +288,9 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
                 )
                 if entry.tags:
                     await cur.executemany(
-                        "INSERT INTO toolops_cache_tags (`cache_key`, `tag`) VALUES (%s, %s)",
+                        # Tables created before 1.2.0 ignore the case of tags
+                        "INSERT INTO toolops_cache_tags (`cache_key`, `tag`) "
+                        "VALUES (%s, %s) ON DUPLICATE KEY UPDATE `tag` = `tag`",
                         [(key, tag) for tag in entry.tags],
                     )
                 await conn.commit()
@@ -287,7 +298,15 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
                 await conn.rollback()
                 raise
         self._sets += 1
+        await self._purge_if_due()
 
+    async def _purge(self) -> None:
+        """Delete expired rows."""
+        pool = await self._ensure_pool()
+        async with pool.acquire() as conn, await conn.cursor() as cur:
+            await cur.execute("DELETE FROM toolops_cache WHERE `expires_at` < NOW()")
+
+    @_on_cache_loop
     async def delete(self, key: str) -> None:
         """
         Delete key from MySQL.
@@ -299,12 +318,14 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
         async with pool.acquire() as conn, await conn.cursor() as cur:
             await cur.execute("DELETE FROM toolops_cache WHERE `key` = %s", (key,))
 
+    @_on_cache_loop
     async def clear(self) -> None:
         """Clear MySQL cache tables."""
         pool = await self._ensure_pool()
         async with pool.acquire() as conn, await conn.cursor() as cur:
             await cur.execute("DELETE FROM toolops_cache")
 
+    @_on_cache_loop
     async def invalidate_tags(self, tags: list[str]) -> int:
         """
         Invalidate MySQL entries by tags.
@@ -332,6 +353,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
             count = int(cur.rowcount)
         return count
 
+    @_on_cache_loop
     async def inspect(self, key: str) -> dict[str, Any] | None:
         """
         Inspect MySQL entry.
@@ -347,6 +369,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
             return None
         return entry.inspect()
 
+    @_on_cache_loop
     async def stats(self) -> dict[str, Any]:
         """
         Get MySQL cache stats.
@@ -372,6 +395,7 @@ class MySQLCache(CacheBackend, TaggedCacheMixin):
             "hit_rate": round(self._hits / total, 4) if total else 0.0,
         }
 
+    @_on_cache_loop
     async def close(self) -> None:
         """Close database connection pool."""
         self._closed = True

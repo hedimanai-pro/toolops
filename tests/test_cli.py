@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -175,3 +177,76 @@ def test_f001_ac22_doctor_fails_on_connection_error(monkeypatch, capsys):
     asyncio.run(register("down", Unreachable))
     assert main(["doctor"]) == 1
     assert json.loads(capsys.readouterr().out)["connect_errors"] == {"down": "refused"}
+
+
+def test_f003_ac17_ac18_ac20_cli_finds_the_app_and_ends(tmp_path):
+    """F-003.AC17, AC18, AC20: local app found, clean exit, JSON-only stdout."""
+    (tmp_path / "local_app.py").write_text(
+        "from toolops import cache_manager\n"
+        "from toolops.cache import SQLiteCache\n"
+        "def setup_toolops():\n"
+        "    cache_manager.register('db', SQLiteCache('cache.db'))\n",
+        encoding="utf-8",
+    )
+    # Same sys.path as the installed command, without the current directory
+    launcher = (
+        "import sys; sys.path[:] = [p for p in sys.path if p]; "
+        "from toolops.cli import main; raise SystemExit(main())"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, "--app", "local_app:setup_toolops", "stats"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["db"]["backend"] == "sqlite"
+    assert "cache_registered" in result.stderr
+
+
+def test_f003_ac18_backends_are_closed_after_a_command(capsys):
+    """F-003.AC18: the CLI closes every backend, even one that fails to close."""
+    closed = []
+
+    class Tracked(MemoryCache):
+        async def close(self) -> None:
+            closed.append(self)
+            raise ConnectionError("already gone")
+
+    async def register() -> None:
+        cache_manager.register("a", Tracked())
+        cache_manager.register("b", Tracked())
+
+    asyncio.run(register())
+    assert main(["stats"]) == 0
+    assert len(closed) == 2
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        (["clear", "nope"], "nope"),
+        (["invalidate-tags", "nope", "t"], "nope"),
+        (["inspect-key", "nope", "key"], "nope"),
+        (["inspect-key", "m", "--tool", "t", "--params-json", "{"], "--params-json"),
+        (["inspect-key", "m", "--tool", "t", "--params-json", "[1]"], "--params-json"),
+        (["--app", "no_such_module:setup", "stats"], "no_such_module"),
+        (["--app", "json:no_such_function", "stats"], "no_such_function"),
+    ],
+)
+def test_f003_ac19_invalid_input_gives_a_clear_error(command, message, capsys):
+    """F-003.AC19: a wrong name or JSON is reported on stderr, without traceback."""
+
+    async def register() -> None:
+        cache_manager.register("m", MemoryCache())
+
+    asyncio.run(register())
+    assert main(command) == 1
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "toolops: error:" in output.err
+    assert message in output.err

@@ -6,7 +6,7 @@ Description: Middleware pipeline architecture for ToolOps decorators.
               coalescing, logging) from the monolithic @tool decorator into
               independent, testable, composable middlewares.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -61,6 +61,7 @@ class ToolContext:
     kwargs: dict[str, Any] = field(default_factory=dict)
     result_recorded: bool = False
     log_params: dict[str, Any] = field(default_factory=dict)  # already masked
+    blocking: bool = False  # sync tool: each call owns its thread and loop
 
 
 class Middleware(ABC):
@@ -161,7 +162,7 @@ class LoggingMiddleware(Middleware):
                 "tool_success",
                 tool=ctx.tool_name,
                 duration_ms=round(ms, 2),
-                cached=False,
+                cached=ctx.result_recorded,
             )
             # Record success metrics only if not already recorded by CacheMiddleware
             if not ctx.result_recorded:
@@ -377,7 +378,42 @@ class CoalescingMiddleware(Middleware):
         if not ctx.coalesce:
             return await call_next()
 
+        if ctx.blocking:
+            return await self._coalescer.execute_blocking(ctx.key, call_next)
+
         return await self._coalescer.execute(ctx.key, lambda: call_next())
+
+
+def _call(func: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    """
+    Call a function with arguments bound by name.
+
+    Args:
+        func: Target function.
+        kwargs: Bound arguments, those of `*args` grouped under its name.
+
+    Returns:
+        Function result.
+    """
+
+    parameters = inspect.signature(func).parameters.values()
+    if all(
+        param.kind not in (param.POSITIONAL_ONLY, param.VAR_POSITIONAL)
+        for param in parameters
+    ):
+        return func(**kwargs)
+
+    args: list[Any] = []
+    named = dict(kwargs)
+    for param in parameters:
+        if param.name not in named or param.kind is param.KEYWORD_ONLY:
+            break
+        if param.kind is param.VAR_POSITIONAL:
+            args.extend(named.pop(param.name))
+            break
+        args.append(named.pop(param.name))
+
+    return func(*args, **named)
 
 
 async def _run_in_thread(func: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
@@ -410,7 +446,7 @@ async def _run_in_thread(func: Callable[..., Any], kwargs: dict[str, Any]) -> An
     def target() -> None:
         result, error = None, None
         try:
-            result = context.run(func, **kwargs)
+            result = context.run(_call, func, kwargs)
         except BaseException as exc:
             error = exc
 
@@ -441,11 +477,11 @@ class ToolExecutor:
         """
 
         if not ctx.timeout:
-            result = func(**ctx.kwargs)
+            result = _call(func, ctx.kwargs)
             return await result if inspect.isawaitable(result) else result
 
         if inspect.iscoroutinefunction(func):
-            return await asyncio.wait_for(func(**ctx.kwargs), timeout=ctx.timeout)
+            return await asyncio.wait_for(_call(func, ctx.kwargs), timeout=ctx.timeout)
 
         result = await asyncio.wait_for(
             _run_in_thread(func, ctx.kwargs), timeout=ctx.timeout

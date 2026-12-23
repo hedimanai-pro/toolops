@@ -3,7 +3,7 @@ Name: file.py
 
 Description: File-system based cache backend for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,14 +14,17 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .base import (
     CacheBackend,
     CacheEntry,
+    ConnectedCacheMixin,
     TaggedCacheMixin,
     _ensure_json_safe,
     _normalise_tags,
@@ -29,8 +32,11 @@ from .base import (
 )
 
 
-class FileCache(CacheBackend, TaggedCacheMixin):
+class FileCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
     """File-system based cache backend."""
+
+    # Reading every file is slow in a large directory
+    _purge_interval = 3600.0
 
     def __init__(self, directory: str = ".toolops_cache") -> None:
         """
@@ -176,9 +182,43 @@ class FileCache(CacheBackend, TaggedCacheMixin):
         self._check_closed()
         _ensure_json_safe(value)
         entry = CacheEntry.create(key, value, ttl, tags=tags, stale_ttl=stale_ttl)
-        with self._path(key).open("w", encoding="utf-8") as f:
-            json.dump(entry.payload(), f)
+        await self._write(self._path(key), entry)
         self._sets += 1
+        await self._purge_if_due()
+
+    async def _write(self, path: Path, entry: CacheEntry) -> None:
+        """
+        Replace a cache file in one step, so that readers never see part of it.
+
+        Args:
+            path: Cache file path.
+            entry: Entry to write.
+        """
+        temporary = path.with_name(f"{path.stem}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8") as f:
+                json.dump(entry.payload(), f)
+
+            for attempt in range(10):
+                try:
+                    temporary.replace(path)
+                    return
+                except PermissionError:
+                    # Windows refuses to replace a file while it is being read
+                    if attempt == 9:
+                        raise
+                    await asyncio.sleep(0.01)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    async def _purge(self) -> None:
+        """Delete expired files."""
+        for file in self._dir.glob("*.json"):
+            payload = self._read_payload(file)
+            if payload is None:
+                continue
+            if CacheEntry.from_payload(file.stem, payload).is_expired():
+                file.unlink(missing_ok=True)
 
     async def delete(self, key: str) -> None:
         """
