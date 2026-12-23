@@ -154,3 +154,11 @@ async def test_f003_ac21_cached_calls_are_logged_as_cached(caplog):
         False,
         True,
     ]
+
+
+def test_f003_ac25_mysql_authentication_dependency_is_declared():
+    """F-003.AC25: MySQL 8 default authentication works after a plain install."""
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    dependencies = project.split("\ndependencies = [")[1].split("\n]")[0]
+
+    assert '"cryptography' in dependencies

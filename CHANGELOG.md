@@ -5,7 +5,7 @@ All notable changes to ToolOps are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)  
 Versioning: [Semantic Versioning](https://semver.org/)
 
-## [1.2.0] — Unreleased
+## [1.2.0] — 2026-12-23
 
 Upgrading is recommended for every user: a decorated method could return the result of another object, such as another user's data.
 
@@ -27,6 +27,7 @@ Upgrading is recommended for every user: a decorated method could return the res
 
 - **Sync tools** share the connections of PostgresCache, ValkeyCache, RedisCache, MySQLCache and SQLiteCache across calls. Every call used to miss the cache.
 - **Threads** — `coalesce=True` and `MemoryCache` work across threads.
+- **MySQLCache** — Connects with the default authentication of MySQL 8: `cryptography` is now installed.
 - **MySQLCache** — Concurrent writes no longer deadlock: sessions use the `READ COMMITTED` isolation level, unless you pass `init_command`.
 - **SQLiteCache** — An unclosed cache no longer keeps the program running.
 - **Expired entries** are removed from SQLite, Postgres, MySQL and file caches, and from Valkey tags.

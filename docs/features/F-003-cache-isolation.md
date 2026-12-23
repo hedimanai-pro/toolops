@@ -1,6 +1,6 @@
 # F-003 — Correctif : isolation des caches et outils synchrones (1.2.0)
 
-Statut : En cours
+Statut : Terminée
 
 Résumé : corrige les défauts trouvés à la relecture complète de la 1.1.1 (commit adc4283), dont un mélange de données entre objets.
 
@@ -50,6 +50,7 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 | F-003.AC15 | un cache fichier en cours d'écriture | un autre processus le lit | il lit l'ancienne ou la nouvelle valeur, jamais un fichier partiel | Lu |
 | F-003.AC16 | deux tags MySQL qui ne diffèrent que par la casse | l'entrée est stockée | les deux tags sont conservés | Lu, puis vérifié sur MySQL 8.4 |
 | F-003.AC24 | 60 écritures MySQL simultanées | elles se terminent | aucune n'est perdue par interblocage | Reproduit sur MySQL 8.4 : 395 écritures perdues sur 480 |
+| F-003.AC25 | un compte MySQL 8 à l'authentification par défaut, sans TLS | `pip install toolops` puis connexion | la connexion réussit | Reproduit : `RuntimeError`, `cryptography` manquant |
 
 ### CLI, logs et intégrations
 
@@ -72,7 +73,7 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 | D3 | Logs sur stderr au lieu de stdout | Oui : stdout casse MCP stdio et la sortie JSON de la CLI. À signaler dans le CHANGELOG. |
 | D4 | Version | 1.2.0 : aucune signature retirée, mais des comportements visibles changent (D1 à D3). |
 | D5 | Test MySQL réel | Conteneur temporaire `mysql:8.4`. L'image doit être téléchargée. |
-| D6 | Dépendance `cryptography` (environ 11 Mo) | À décider (CHG-04). Sans elle, la connexion échoue avec l'authentification par défaut de MySQL 8 sans TLS, y compris en 1.1.1. Avec elle, la connexion réussit (vérifié). |
+| D6 | Dépendance `cryptography` (environ 11 Mo, Apache-2.0 ou BSD-3-Clause) | Ajoutée, version 46.0.7 ou plus comme le demande PyMySQL (CHG-04). |
 
 ## Exigences du référentiel applicables
 
@@ -106,7 +107,7 @@ Technique retenue pour AC5 à AC8 : une boucle dédiée, dans un thread démon, 
 
 ## Tâches
 
-- [ ] T-003.1 — Écrire les tests des critères, corriger, documenter : une branche, une PR.
+- [x] T-003.1 — Écrire les tests des critères, corriger, documenter : une branche, une PR.
 
 ## Historique
 
@@ -117,3 +118,4 @@ Technique retenue pour AC5 à AC8 : une boucle dédiée, dans un thread démon, 
 | 2026-12-23 | Précision | AC1 couvre aussi les valeurs qui se ressemblent une fois affichées (Pydantic, dataclass, Enum, fuseaux) : trouvé à la relecture du diff | À valider à la relecture de la PR |
 | 2026-12-23 | Vérification | Postgres 17, Valkey et MySQL 8.4 réels : appels synchrones, asynchrones, 8 threads, tags, expiration et tables MySQL créées en 1.1.1 | — |
 | 2026-12-23 | Changement | AC24 ajouté : défaut découvert par la vérification réelle (D5) | À valider à la relecture de la PR |
+| 2026-12-23 | Changement | AC25 et D6 ajoutés : dépendance `cryptography`, vérifiée par une installation neuve sur MySQL 8.4 | Hedi Manai |
