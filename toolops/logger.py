@@ -3,7 +3,7 @@ Name: logger.py
 
 Description: Structured JSON logging for ToolOps SDK.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -37,7 +37,8 @@ class ToolOpsLogger:
         self._logger.setLevel(getattr(logging, level.upper(), logging.INFO))
 
         if not self._logger.handlers:
-            handler = logging.StreamHandler(sys.stdout)
+            # stdout belongs to the program: CLI output, MCP stdio messages
+            handler = logging.StreamHandler(sys.stderr)
             handler.setFormatter(logging.Formatter("%(message)s"))
             self._logger.addHandler(handler)
 

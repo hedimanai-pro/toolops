@@ -1,6 +1,6 @@
 # F-003 — Correctif : isolation des caches et outils synchrones (1.2.0)
 
-Statut : Proposée
+Statut : En cours
 
 Résumé : corrige les défauts trouvés à la relecture complète de la 1.1.1 (commit adc4283), dont un mélange de données entre objets.
 
@@ -84,6 +84,7 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 
 - Dépendances optionnelles : F-004.
 - Recherche sémantique : environ 45 ms pour 1 000 entrées, pendant lesquelles la boucle est bloquée. Mesurée, non corrigée ici.
+- `OpenAIEmbedder` appelé par des outils synchrones : risque du même type qu'AC5, non reproduit.
 - Suppression complète du handler de log (LIB-05).
 - `toolops metrics`, qui affiche les métriques de son propre processus, donc toujours vides.
 - `MCPIntegration.wrap_mcp_handler`, qui ne fait rien.
@@ -99,7 +100,7 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 | `toolops/integrations/` | AC22, AC23 |
 | `README.md`, `readme/`, `docs/index.md`, `SECURITY.md`, `CHANGELOG.md` | D1 à D3, défaut AC1 signalé |
 
-Piste technique pour AC5 à AC8 : une seule boucle dédiée, dans un thread démon, exécute toutes les opérations de cache. À confirmer à la reformulation.
+Technique retenue pour AC5 à AC8 : une boucle dédiée, dans un thread démon, exécute les opérations des caches à connexion (SQLite, Postgres, MySQL, Valkey). `MemoryCache` utilise un verrou de thread. SQLite tourne dans un thread démon.
 
 ## Tâches
 
@@ -109,4 +110,7 @@ Piste technique pour AC5 à AC8 : une seule boucle dédiée, dans un thread dém
 
 | Date | Type | Description | Validé par |
 | --- | --- | --- | --- |
-| 2026-12-23 | Création | Fiche initiale | À valider |
+| 2026-12-23 | Création | Fiche initiale, critères et décisions D1 à D5 | Hedi Manai |
+| 2026-12-23 | Changement | `test_logger_all_levels` lit stderr au lieu de stdout : conséquence de D3 (CHG-08) | Hedi Manai, par D3 |
+| 2026-12-23 | Précision | AC1 couvre aussi les valeurs qui se ressemblent une fois affichées (Pydantic, dataclass, Enum, fuseaux) : trouvé à la relecture du diff | À valider à la relecture de la PR |
+| 2026-12-23 | Reste à faire | Vérification sur de vrais Postgres, Valkey et MySQL (D5) : Docker est arrêté sur le poste | — |

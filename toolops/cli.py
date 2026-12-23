@@ -3,7 +3,7 @@ Name: cli.py
 
 Description: Command line interface for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import importlib
 import inspect
 import json
@@ -28,6 +29,10 @@ from typing import Any
 from toolops import cache_manager
 from toolops.decorators import build_cache_key
 from toolops.observability import prometheus_metrics
+
+
+class _InputError(Exception):
+    """Invalid command input, reported without traceback."""
 
 
 def _toolops_version() -> str:
@@ -50,15 +55,31 @@ async def _load_app(spec: str | None) -> None:
 
     Args:
         spec: Module path specification.
+
+    Raises:
+        _InputError: If the module or function does not exist.
     """
 
     if not spec:
         return
 
     module_name, _, attr_name = spec.partition(":")
-    module = importlib.import_module(module_name)
+    # An installed command does not search the current directory by itself
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not f"{module_name}.".startswith(f"{exc.name}."):
+            raise
+        raise _InputError(f"--app: module '{module_name}' not found.") from exc
+
     target_name = attr_name or "setup_toolops"
-    target = getattr(module, target_name)
+    target = getattr(module, target_name, None)
+    if target is None:
+        raise _InputError(f"--app: '{module_name}' has no '{target_name}'.")
+
     result = target()
 
     if inspect.isawaitable(result):
@@ -137,6 +158,30 @@ async def _doctor(app: str | None) -> dict[str, Any]:
     return payload
 
 
+def _require_backend(name: str) -> None:
+    """
+    Check that a backend is registered.
+
+    Args:
+        name: Backend name.
+
+    Raises:
+        _InputError: If the backend is unknown.
+    """
+
+    if name not in cache_manager.registered:
+        known = ", ".join(cache_manager.registered) or "none"
+        raise _InputError(f"unknown backend '{name}'. Registered backends: {known}.")
+
+
+async def _close_backends() -> None:
+    """Close every registered backend."""
+
+    for name in cache_manager.registered:
+        with contextlib.suppress(Exception):
+            await cache_manager.backend(name).close()
+
+
 async def _stats(app: str | None) -> dict[str, Any]:
     """
     Get cache backend statistics.
@@ -161,12 +206,21 @@ def _resolve_inspect_key(args: argparse.Namespace) -> str:
 
     Returns:
         Resolved cache key string.
+
+    Raises:
+        _InputError: If the parameters are not a JSON object.
     """
 
     if args.key:
         return str(args.key)
 
-    params = json.loads(args.params_json)
+    try:
+        params = json.loads(args.params_json)
+    except ValueError as exc:
+        raise _InputError(f"--params-json is not valid JSON: {exc}") from exc
+    if not isinstance(params, dict):
+        raise _InputError("--params-json must be a JSON object.")
+
     key_params = args.key_params.split(",") if args.key_params else None
     return build_cache_key(args.tool, params, key_params)
 
@@ -183,6 +237,7 @@ async def _inspect_key(args: argparse.Namespace) -> dict[str, Any] | None:
     """
 
     await _load_app(args.app)
+    _require_backend(args.backend)
     key = _resolve_inspect_key(args)
     return await cache_manager.inspect(args.backend, key)
 
@@ -208,6 +263,7 @@ async def _clear(args: argparse.Namespace) -> dict[str, Any]:
 
         return {"cleared": cleared}
 
+    _require_backend(args.backend)
     await cache_manager.clear(args.backend)
     return {"cleared": [args.backend]}
 
@@ -224,6 +280,7 @@ async def _invalidate_tags(args: argparse.Namespace) -> dict[str, Any]:
     """
 
     await _load_app(args.app)
+    _require_backend(args.backend)
     deleted = await cache_manager.invalidate(args.backend, tags=args.tags)
     return {"backend": args.backend, "deleted": deleted, "tags": args.tags}
 
@@ -313,6 +370,23 @@ async def _dispatch(args: argparse.Namespace) -> Any:
     raise SystemExit(f"Unknown command: {args.command}")
 
 
+async def _run(args: argparse.Namespace) -> Any:
+    """
+    Run a command, then close the backends.
+
+    Args:
+        args: Parsed CLI arguments.
+
+    Returns:
+        Command execution result.
+    """
+
+    try:
+        return await _dispatch(args)
+    finally:
+        await _close_backends()
+
+
 def main(argv: list[str] | None = None) -> int:
     """
     Main entry point for CLI.
@@ -321,12 +395,18 @@ def main(argv: list[str] | None = None) -> int:
         argv: Optional argument list.
 
     Returns:
-        Exit code, 1 when doctor cannot connect to a backend.
+        Exit code, 1 for invalid input or when doctor cannot connect to a
+        backend.
     """
 
     parser = build_parser()
     args = parser.parse_args(argv)
-    result = asyncio.run(_dispatch(args))
+
+    try:
+        result = asyncio.run(_run(args))
+    except _InputError as exc:
+        print(f"toolops: error: {exc}", file=sys.stderr)
+        return 1
 
     if isinstance(result, str):
         print(result)

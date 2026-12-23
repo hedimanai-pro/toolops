@@ -3,7 +3,7 @@ Name: base.py
 
 Description: Base abstractions, interfaces, and utilities for ToolOps cache backends.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,14 +14,78 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import functools
 import json
+import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable, TypeVar
+
+from toolops.logger import logger
+
+_AsyncMethod = TypeVar("_AsyncMethod", bound=Callable[..., Awaitable[Any]])
+
+
+class _CacheLoop:
+    """Event loop of the cache connections, in its own daemon thread."""
+
+    def __init__(self) -> None:
+        """Initialize without starting the thread."""
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._start_lock = threading.Lock()
+
+    def get(self) -> asyncio.AbstractEventLoop:
+        """
+        Get the loop, starting its thread on first use or after a fork.
+
+        Returns:
+            Running event loop.
+        """
+        with self._start_lock:
+            if self._loop is None or not (self._thread and self._thread.is_alive()):
+                self._loop = asyncio.new_event_loop()
+                self._thread = threading.Thread(
+                    target=self._loop.run_forever, name="toolops-cache", daemon=True
+                )
+                self._thread.start()
+            return self._loop
+
+
+_cache_loop = _CacheLoop()
+
+
+def _on_cache_loop(method: _AsyncMethod) -> _AsyncMethod:
+    """
+    Run a backend method on the cache loop, whatever the loop of the caller.
+
+    A connection only works on the loop that opened it, while each synchronous
+    tool call runs in a loop of its own.
+
+    Args:
+        method: Async method of a backend that holds a connection.
+
+    Returns:
+        Method callable from any loop.
+    """
+
+    @functools.wraps(method)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        loop = _cache_loop.get()
+        if asyncio.get_running_loop() is loop:
+            return await method(*args, **kwargs)
+
+        async def call() -> Any:
+            return await method(*args, **kwargs)
+
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(call(), loop))
+
+    return wrapper  # type: ignore[return-value]
 
 
 def _now() -> float:
@@ -315,6 +379,40 @@ class TaggedCacheMixin:
             True if any tag matches.
         """
         return bool(set(entry_tags) & set(tags))
+
+
+class ConnectedCacheMixin:
+    """Mixin for backends that hold a connection to a store."""
+
+    # Seconds between two removals of expired data
+    _purge_interval: float = 60.0
+    _next_purge: float = 0.0
+
+    @functools.cached_property
+    def _lock(self) -> asyncio.Lock:
+        """
+        Lock created on first use, since Python 3.9 binds it to the current loop.
+
+        Returns:
+            Lock of the backend.
+        """
+        return asyncio.Lock()
+
+    async def _purge(self) -> None:
+        """Remove expired data from the store."""
+        raise NotImplementedError
+
+    async def _purge_if_due(self) -> None:
+        """Remove expired data periodically, without failing the caller."""
+        if time.monotonic() < self._next_purge:
+            return
+        self._next_purge = time.monotonic() + self._purge_interval
+        try:
+            await self._purge()
+        except Exception as exc:
+            logger.warning(
+                "cache_purge_error", backend=type(self).__name__, error=str(exc)
+            )
 
 
 class CacheBackend(ABC):

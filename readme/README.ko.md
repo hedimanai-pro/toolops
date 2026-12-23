@@ -256,7 +256,7 @@ class ResearchTool(BaseTool):
     name: str = "Research Tool"
     description: str = "연구 데이터를 가져오고 캐시합니다."
 
-    # Without cache_key_params, the tool instance would be part of the key
+    # A method needs cache_key_params: its instance cannot be part of the key
     @readonly(cache_backend="db", cache_ttl=3600, cache_key_params=["query"])
     async def _run(self, query: str) -> str:
         return await research_api.fetch(query)

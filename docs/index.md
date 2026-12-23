@@ -106,6 +106,16 @@ Serve expired cache data if the upstream tool call fails.
 @readonly(stale_if_error=True, stale_ttl=86400)
 async def get_exchange_rates(): ...
 ```
+`stale_ttl` counts from the write. Without it, the expired value stays usable for 24 hours after `cache_ttl`.
+
+#### Objects and Methods
+A call is cached only if its arguments can be identified reliably: JSON types, sets, dates, numbers, UUIDs, paths, bytes, enums, dataclasses and Pydantic models. With any other object, such as `self`, a NumPy array or a DataFrame, the tool runs without cache and logs a `cache_skipped` warning. Name the parameters that identify the call to cache it anyway:
+```python
+class Shop:
+    @readonly(cache_key_params=["user_id"])
+    async def orders(self, user_id: str): ...
+```
+Every value that changes the result must be listed, including the user.
 
 ---
 
@@ -121,6 +131,12 @@ cache_manager.register("semantic", semantic)
 @readonly(cache_backend="semantic")
 async def ask_agent(query: str): ...
 ```
+
+---
+
+## Logs
+
+Logs are JSON lines written to stderr by the `toolops` logger, so stdout stays free for your program and for MCP servers in stdio mode.
 
 ---
 

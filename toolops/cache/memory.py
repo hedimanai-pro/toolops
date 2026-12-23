@@ -3,7 +3,7 @@ Name: memory.py
 
 Description: In-memory cache backend for ToolOps SDK.
 
-Last_updated: 2026-12-22
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,7 +14,7 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
+import threading
 from dataclasses import replace
 from typing import Any
 
@@ -29,11 +29,11 @@ from .base import (
 
 
 class MemoryCache(CacheBackend, TaggedCacheMixin):
-    """In-memory cache implementation with async thread-safety."""
+    """In-memory cache implementation shared safely between threads and loops."""
 
     def __init__(self, max_entries: int = 10_000) -> None:
         """
-        Initialize memory store, indices, and async lock.
+        Initialize memory store, indices, and lock.
 
         Args:
             max_entries: Max in-memory entries.
@@ -50,7 +50,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         self._hits = 0
         self._misses = 0
         self._sets = 0
-        self._lock = asyncio.Lock()
+        self._lock = threading.Lock()
         self._closed = False
 
     def _check_closed(self) -> None:
@@ -122,7 +122,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         Get value from memory.
 
-        Thread-safe: protected by asyncio.Lock.
+        Thread-safe: protected by a lock held without awaiting.
 
         Args:
             key: Cache key.
@@ -131,7 +131,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             Value or None.
         """
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             entry = self._purge_if_expired(key)
             if entry and entry.is_fresh():
                 self._hits += 1
@@ -146,7 +146,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         Get entry from memory.
 
-        Thread-safe: protected by asyncio.Lock.
+        Thread-safe: protected by a lock held without awaiting.
 
         Args:
             key: Cache key.
@@ -156,7 +156,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             Entry or None.
         """
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             entry = self._purge_if_expired(key)
             if not entry:
                 return None
@@ -178,7 +178,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         Store value in memory.
 
-        Thread-safe: protected by asyncio.Lock.
+        Thread-safe: protected by a lock held without awaiting.
 
         Args:
             key: Cache key.
@@ -188,7 +188,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             stale_ttl: Optional stale TTL.
         """
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             existing = self._store.pop(key, None)
             if existing:
                 self._unindex(existing)
@@ -205,13 +205,13 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         Delete key from memory.
 
-        Thread-safe: protected by asyncio.Lock.
+        Thread-safe: protected by a lock held without awaiting.
 
         Args:
             key: Cache key.
         """
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             entry = self._store.pop(key, None)
             if entry:
                 self._unindex(entry)
@@ -219,7 +219,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
     async def clear(self) -> None:
         """Clear all memory entries."""
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             self._store.clear()
             self._tag_index.clear()
 
@@ -227,7 +227,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         Invalidate memory by tags.
 
-        Thread-safe: protected by asyncio.Lock.
+        Thread-safe: protected by a lock held without awaiting.
 
         Args:
             tags: Tags to drop.
@@ -236,7 +236,7 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             Removed count.
         """
         self._check_closed()
-        async with self._lock:
+        with self._lock:
             wanted = _normalise_tags(tags)
             keys: set[str] = set()
             for tag in wanted:
@@ -263,10 +263,11 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
             Metadata dict.
         """
         self._check_closed()
-        entry = self._purge_if_expired(key)
-        if not entry:
-            return None
-        return replace(entry, value=_isolate(entry.value)).inspect()
+        with self._lock:
+            entry = self._purge_if_expired(key)
+            if not entry:
+                return None
+            return replace(entry, value=_isolate(entry.value)).inspect()
 
     async def stats(self) -> dict[str, Any]:
         """
@@ -277,12 +278,14 @@ class MemoryCache(CacheBackend, TaggedCacheMixin):
         """
         self._check_closed()
         now = _now()
-        fresh_entries = sum(1 for entry in self._store.values() if entry.is_fresh(now))
-        stale_entries = sum(1 for entry in self._store.values() if entry.is_stale(now))
+        with self._lock:
+            entries = list(self._store.values())
+        fresh_entries = sum(1 for entry in entries if entry.is_fresh(now))
+        stale_entries = sum(1 for entry in entries if entry.is_stale(now))
         total = self._hits + self._misses
         return {
             "backend": "memory",
-            "size": len(self._store),
+            "size": len(entries),
             "fresh_entries": fresh_entries,
             "stale_entries": stale_entries,
             "hits": self._hits,

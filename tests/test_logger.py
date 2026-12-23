@@ -3,7 +3,7 @@ Name: test_logger.py
 
 Description: Tests for structured logging system.
 
-Last_updated: 2026-05-16
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -24,7 +24,7 @@ def test_logger_all_levels(capsys):
     logger_obj.error("e", val=3)
     logger_obj.debug("d", val=4)
 
-    out = capsys.readouterr().out.splitlines()
+    out = capsys.readouterr().err.splitlines()
     assert len(out) == 4
     assert '"event": "i"' in out[0]
     assert '"event": "w"' in out[1]

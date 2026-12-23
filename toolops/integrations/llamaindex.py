@@ -3,7 +3,7 @@ Name: llamaindex.py
 
 Description: LlamaIndex integration bridge for ToolOps.
 
-Last_updated: 2026-05-03
+Last_updated: 2026-12-23
 
 Updated_by: Hedi Manai
 Github: https://github.com/hedimanai-pro
@@ -14,9 +14,10 @@ Note: This project is open source for knowledge sharing
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from typing import Any, Callable
+
+from toolops.decorators import _run_blocking
 
 
 def as_llamaindex_tool(
@@ -48,7 +49,7 @@ def as_llamaindex_tool(
     def sync_callable(*args: Any, **kwargs: Any) -> Any:
         result = func(*args, **kwargs)
         if inspect.isawaitable(result):
-            return asyncio.run(result)  # type: ignore[arg-type]
+            return _run_blocking(result)  # type: ignore[arg-type]
         return result
 
     try:
