@@ -27,6 +27,7 @@ Upgrading is recommended for every user: a decorated method could return the res
 
 - **Sync tools** share the connections of PostgresCache, ValkeyCache, RedisCache, MySQLCache and SQLiteCache across calls. Every call used to miss the cache.
 - **Threads** — `coalesce=True` and `MemoryCache` work across threads.
+- **MySQLCache** — Concurrent writes no longer deadlock: sessions use the `READ COMMITTED` isolation level, unless you pass `init_command`.
 - **SQLiteCache** — An unclosed cache no longer keeps the program running.
 - **Expired entries** are removed from SQLite, Postgres, MySQL and file caches, and from Valkey tags.
 - **FileCache** — A file is replaced in one step and never read half-written.

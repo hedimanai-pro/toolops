@@ -123,6 +123,11 @@ class MySQLCache(ConnectedCacheMixin, CacheBackend, TaggedCacheMixin):
         params.update(self._kwargs)
         # Ensure autocommit is enabled to match transaction handling
         params.setdefault("autocommit", True)
+        # The default isolation level locks gaps between rows, so concurrent
+        # writes of unrelated keys would deadlock
+        params.setdefault(
+            "init_command", "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        )
 
         async with self._lock:
             if self._pool is not None:

@@ -48,7 +48,8 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 | F-003.AC13 | des entrées expirées jamais relues (SQLite, Postgres, MySQL, fichier) | de nouvelles entrées sont écrites | les anciennes sont supprimées | Reproduit sur SQLite ; les autres : lus |
 | F-003.AC14 | des clés Valkey expirées | on invalide leur tag | elles ne sont ni conservées ni comptées | Reproduit : 50 clés mortes comptées |
 | F-003.AC15 | un cache fichier en cours d'écriture | un autre processus le lit | il lit l'ancienne ou la nouvelle valeur, jamais un fichier partiel | Lu |
-| F-003.AC16 | deux tags MySQL qui ne diffèrent que par la casse | l'entrée est stockée | les deux tags sont conservés | Lu |
+| F-003.AC16 | deux tags MySQL qui ne diffèrent que par la casse | l'entrée est stockée | les deux tags sont conservés | Lu, puis vérifié sur MySQL 8.4 |
+| F-003.AC24 | 60 écritures MySQL simultanées | elles se terminent | aucune n'est perdue par interblocage | Reproduit sur MySQL 8.4 : 395 écritures perdues sur 480 |
 
 ### CLI, logs et intégrations
 
@@ -71,6 +72,7 @@ En tant que développeur d'agents, je veux que le cache ne rende jamais le résu
 | D3 | Logs sur stderr au lieu de stdout | Oui : stdout casse MCP stdio et la sortie JSON de la CLI. À signaler dans le CHANGELOG. |
 | D4 | Version | 1.2.0 : aucune signature retirée, mais des comportements visibles changent (D1 à D3). |
 | D5 | Test MySQL réel | Conteneur temporaire `mysql:8.4`. L'image doit être téléchargée. |
+| D6 | Dépendance `cryptography` (environ 11 Mo) | À décider (CHG-04). Sans elle, la connexion échoue avec l'authentification par défaut de MySQL 8 sans TLS, y compris en 1.1.1. Avec elle, la connexion réussit (vérifié). |
 
 ## Exigences du référentiel applicables
 
@@ -113,4 +115,5 @@ Technique retenue pour AC5 à AC8 : une boucle dédiée, dans un thread démon, 
 | 2026-12-23 | Création | Fiche initiale, critères et décisions D1 à D5 | Hedi Manai |
 | 2026-12-23 | Changement | `test_logger_all_levels` lit stderr au lieu de stdout : conséquence de D3 (CHG-08) | Hedi Manai, par D3 |
 | 2026-12-23 | Précision | AC1 couvre aussi les valeurs qui se ressemblent une fois affichées (Pydantic, dataclass, Enum, fuseaux) : trouvé à la relecture du diff | À valider à la relecture de la PR |
-| 2026-12-23 | Reste à faire | Vérification sur de vrais Postgres, Valkey et MySQL (D5) : Docker est arrêté sur le poste | — |
+| 2026-12-23 | Vérification | Postgres 17, Valkey et MySQL 8.4 réels : appels synchrones, asynchrones, 8 threads, tags, expiration et tables MySQL créées en 1.1.1 | — |
+| 2026-12-23 | Changement | AC24 ajouté : défaut découvert par la vérification réelle (D5) | À valider à la relecture de la PR |

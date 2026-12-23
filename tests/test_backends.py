@@ -807,3 +807,18 @@ async def test_f003_ac16_mysql_tables_are_case_sensitive(monkeypatch):
     assert len(tables) == 2
     for table in tables:
         assert table.count("VARCHAR(255)") == table.count("COLLATE utf8mb4_bin")
+
+
+@pytest.mark.asyncio
+async def test_f003_ac24_mysql_writes_do_not_deadlock_each_other(monkeypatch):
+    """F-003.AC24: MySQL sessions avoid the gap locks behind lost writes."""
+    create_pool = AsyncMock(side_effect=ConnectionError("not needed"))
+    monkeypatch.setattr("aiomysql.create_pool", create_pool)
+
+    for options in ({}, {"init_command": "SET time_zone = '+00:00'"}):
+        with pytest.raises(ConnectionError):
+            await MySQLCache(**options).connect()
+
+    default, custom = (call.kwargs for call in create_pool.await_args_list)
+    assert "READ COMMITTED" in default["init_command"]
+    assert custom["init_command"] == "SET time_zone = '+00:00'"
